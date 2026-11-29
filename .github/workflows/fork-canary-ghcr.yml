@@ -3,6 +3,12 @@ name: Fork Canary GHCR
 on:
   push:
     branches: [canary]
+    # Workflow-only edits (e.g. the upstream sync that regularly touches
+    # .github/workflows/*) cannot change the built image, so skip the ~18 minute
+    # arm64 build for them.
+    paths-ignore:
+      - '.github/**'
+      - '**.md'
   workflow_dispatch:
 
 concurrency:
