@@ -19,6 +19,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Record pre-sync head
+        id: pre
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Sync upstream changes
         id: sync
         uses: aormsby/Fork-Sync-With-Upstream-action@v3.4
@@ -33,3 +37,37 @@ jobs:
           # write access; it is required to keep this sync working.
           target_repo_token: ${{ secrets.SYNC_TOKEN }}
           test_mode: false
+
+      # A push made with a token does not raise the `push` event that
+      # fork-canary-ghcr.yml listens for, so synced code changes would otherwise
+      # never rebuild the image. Dispatch the build explicitly — but only when
+      # the sync actually touched something the image depends on, because
+      # `workflow_dispatch` ignores the `paths-ignore` filter in that workflow.
+      #
+      # The dispatch uses the built-in GITHUB_TOKEN (this job already requests
+      # `actions: write`). It only needs to *start* a run, not to push commits,
+      # so the missing `workflows` scope is irrelevant here.
+      - name: Dispatch image build when code changed
+        if: steps.sync.outputs.has_new_commits == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE_SHA: ${{ steps.pre.outputs.sha }}
+        run: |
+          set -euo pipefail
+
+          changed="$(gh api \
+            "repos/${GITHUB_REPOSITORY}/compare/${BASE_SHA}...canary" \
+            --jq '.files[].filename' 2>/dev/null || true)"
+
+          if [ -z "$changed" ]; then
+            echo "Could not list changed files; dispatching to be safe."
+            gh workflow run fork-canary-ghcr.yml --repo "$GITHUB_REPOSITORY" --ref canary
+            exit 0
+          fi
+
+          if printf '%s\n' "$changed" | grep -qvE '^(\.github/|.*\.md$)'; then
+            echo "Non-doc/non-workflow changes detected; dispatching image build."
+            gh workflow run fork-canary-ghcr.yml --repo "$GITHUB_REPOSITORY" --ref canary
+          else
+            echo "Only workflow/doc changes; skipping image build."
+          fi 
