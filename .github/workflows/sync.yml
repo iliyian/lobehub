@@ -4,6 +4,11 @@ permissions:
   contents: write
   issues: write
   actions: write
+  # Needed so the sync action may push commits that touch .github/workflows/*.
+  # Upstream changes workflow files often (e.g. release-cli.yml path filters);
+  # without this GitHub rejects the push with "refusing to allow a GitHub App
+  # to create or update workflow ... without `workflows` permission".
+  workflows: write
 
 on:
   schedule:
