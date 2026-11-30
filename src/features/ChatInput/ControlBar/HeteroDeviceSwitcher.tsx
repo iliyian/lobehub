@@ -4,7 +4,7 @@ import { isDesktop } from '@lobechat/const';
 import { HETEROGENEOUS_TYPE_LABELS } from '@lobechat/heterogeneous-agents';
 import type { DeviceExecutionTarget, DeviceListItem } from '@lobechat/types';
 import { isManagedCloudDevice } from '@lobechat/types';
-import { Button, Flexbox, Icon, Popover, toast, Tooltip } from '@lobehub/ui';
+import { Button, Flexbox, Icon, Popover, Tag, toast, Tooltip } from '@lobehub/ui';
 import { cssVar } from '@lobehub/ui/stylex/cssVar.stylex';
 import * as stylex from '@stylexjs/stylex';
 import {
@@ -55,6 +55,7 @@ import CloudSandboxOptions from './CloudSandboxOptions';
 import DeviceGroupSubmenu from './DeviceGroupSubmenu';
 import DeviceOptionRow from './DeviceOptionRow';
 import { getDevicePoolStatus } from './devicePoolStatus';
+import { type DeviceSwitcherPlacement } from './deviceSwitcherPlacement';
 import GroupSubmenu from './GroupSubmenu';
 import { LOCAL_SANDBOX_ENTRY_ENABLED } from './localSandboxEntry';
 import OptionRow from './OptionRow';
@@ -186,9 +187,11 @@ const styles = stylex.create({
 
 interface HeteroDeviceSwitcherProps {
   agentId: string;
+  /** Where the menu opens; above the chip by default, as under a chat input. */
+  placement?: DeviceSwitcherPlacement;
 }
 
-const HeteroDeviceSwitcher = memo<HeteroDeviceSwitcherProps>(({ agentId }) => {
+const HeteroDeviceSwitcher = memo<HeteroDeviceSwitcherProps>(({ agentId, placement }) => {
   const { t } = useTranslation(['chat', 'setting']);
   const [open, setOpen] = useState(false);
   const navigate = useWorkspaceAwareNavigate();
@@ -719,6 +722,11 @@ const HeteroDeviceSwitcher = memo<HeteroDeviceSwitcherProps>(({ agentId }) => {
           icon={<ExecutionTargetIcon target={'sandbox'} />}
           label={t('heteroAgent.executionTarget.sandbox')}
           testId={'cloud-sandbox-row'}
+          badge={
+            <Tag color={'green'} size={'small'} style={{ flex: 'none' }}>
+              {t('heteroAgent.executionTarget.sandboxFreeTag')}
+            </Tag>
+          }
         >
           <CloudSandboxOptions
             options={sandboxOptions}
@@ -910,7 +918,7 @@ const HeteroDeviceSwitcher = memo<HeteroDeviceSwitcherProps>(({ agentId }) => {
     <Popover
       content={content}
       open={open}
-      placement="topLeft"
+      placement={placement ?? 'topLeft'}
       styles={{ content: { padding: 4 } }}
       trigger="click"
       onOpenChange={setOpen}

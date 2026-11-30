@@ -25,6 +25,7 @@ import { signMcpDeviceGrant } from '@/libs/trpc/utils/internalJwt';
 import { KeyVaultsGateKeeper } from '@/server/modules/KeyVaultsEncrypt';
 import { resolveLinkedCall } from '@/server/services/connector/links';
 import { buildConnectorMcpParams } from '@/server/services/connector/sync';
+import { assertCurrentToolDispatch } from '@/server/services/contextReplay/toolDispatch';
 import { deviceGateway } from '@/server/services/deviceGateway';
 import {
   resolveMcpClientKinds,
@@ -56,6 +57,8 @@ import type { McpElicitationRuntime } from '../mcp/elicitation/resume';
 import { type BuiltinToolsExecutor } from './builtin';
 import { classifyToolError, getToolAccessDeniedError } from './errorClassification';
 import { buildMcpAuthorizationErrorContent, isMcpAuthorizationError } from './mcpAuthError';
+import { createRunMcpMediaProcessor } from './mcpMedia';
+import { toMcpModelContent } from './mcpModelContent';
 import { resolveRunWorkspaceId } from './serverRuntimes/resolveWorkspaceScope';
 import { withoutDeviceReplay } from './serverRuntimes/withoutDeviceReplay';
 import {
@@ -165,20 +168,12 @@ const getThrownErrorText = (error: unknown): string => {
 };
 
 /**
- * What the model reads of a server MCP call. A result with an MCP App view
- * gives its text only: MCP Apps keeps `structuredContent` and `_meta` for the
- * view, out of model context. Any other result (no view, an error, a failed
- * view lookup) keeps its serialized form, `structuredContent` included, but
- * never `_meta`: protocol metadata, where an Apps-aware server keeps what only
- * its views may see.
+ * The tool-message state of a server MCP call: the whole result, with its
+ * uploaded images (`state.images`) also at the top, where the context builder
+ * reads a tool result's images for vision models.
  */
-const toModelContent = (result: any): string => {
-  if (result?.state?.mcpApp) return result.content;
-  if (!result?.state || typeof result.state !== 'object') return JSON.stringify(result);
-
-  const { _meta, ...state } = result.state;
-  return JSON.stringify({ ...result, state });
-};
+const toRunToolState = (result: any) =>
+  Array.isArray(result?.state?.images) ? { ...result, images: result.state.images } : result;
 
 export class ToolExecutionService {
   private builtinToolsExecutor: BuiltinToolsExecutor;
@@ -206,6 +201,29 @@ export class ToolExecutionService {
 
     log('Executing tool: %s:%s (type: %s)', identifier, apiName, type);
 
+    if (context.serverDB && context.userId && context.agentId) {
+      try {
+        await assertCurrentToolDispatch({
+          db: context.serverDB,
+          userId: context.userId,
+          workspaceId: context.workspaceId,
+          agentId: context.agentId,
+          topicId: context.topicId,
+          identifier,
+          apiName,
+          expectedDeviceId: context.activeDeviceId,
+          includeShareVisitor: !!context.agentShareVisitor,
+        });
+      } catch (error) {
+        const message = getThrownErrorText(error);
+        return {
+          content: message,
+          error: { code: 'TOOL_DISPATCH_REFUSED', kind: 'stop', message },
+          executionTime: 0,
+          success: false,
+        };
+      }
+    }
     // ── Connector tool permission gate (covers ALL paths + qstash) ────────
     // Check before any execution so that disabled tools are blocked universally:
     // Lobehub market skills, Composio, MCP connectors, and execAgent/qstash alike.
@@ -492,6 +510,7 @@ export class ToolExecutionService {
         toolMessageId = ensuredMessageId;
         await elicitationService.messages.updatePluginState(ensuredMessageId, {
           mcpInvocationDeadline: deadline,
+          mcpInvocationOperationId: identity.operationId,
         });
       }
 
@@ -574,6 +593,7 @@ export class ToolExecutionService {
         argsStr: args,
         clientParams: mcpParams,
         mcpApps: await isMcpAppsEnabled(context.userId),
+        processContentBlocks: createRunMcpMediaProcessor(context),
         toolName: apiName,
         elicitation: {
           scope: JSON.stringify([context.userId, context.workspaceId]),
@@ -601,7 +621,7 @@ export class ToolExecutionService {
       log('MCP tool execution completed for: %s:%s', identifier, apiName);
 
       return {
-        content: typeof result === 'string' ? result : toModelContent(result),
+        content: typeof result === 'string' ? result : toMcpModelContent(result),
         ...(result?.success === false
           ? {
               error: {
@@ -611,7 +631,7 @@ export class ToolExecutionService {
               },
             }
           : {}),
-        state: typeof result === 'object' ? result : undefined,
+        state: typeof result === 'object' ? toRunToolState(result) : undefined,
         ...(toolMessageId && { toolMessageId }),
         success: result?.success !== false,
       };
@@ -931,7 +951,7 @@ export class ToolExecutionService {
     try {
       const { content, state, success } = await callCloudMcpTool(
         { args, identifier, toolName: apiName },
-        runtimeCloudMcpCaller(context.userId),
+        runtimeCloudMcpCaller(context.userId, createRunMcpMediaProcessor(context)),
       );
 
       log('Cloud MCP tool execution successful for: %s:%s', identifier, apiName);

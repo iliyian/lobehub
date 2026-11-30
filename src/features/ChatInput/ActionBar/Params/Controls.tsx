@@ -42,7 +42,6 @@ import { useChatInputResourceAccess } from '../../hooks/useChatInputResourceAcce
 import { useEffectiveAgentMode } from '../../hooks/useEffectiveAgentMode';
 import { useToggleAgentMode } from '../../hooks/useToggleAgentMode';
 import { useUpdateAgentConfig } from '../../hooks/useUpdateAgentConfig';
-import { useGatewayMode } from './useGatewayMode';
 import { useParamsModelConfig } from './useParamsModelConfig';
 
 interface ControlsProps {
@@ -412,9 +411,8 @@ const Controls = ({ variant = 'popover' }: ControlsProps) => {
   const { t } = useTranslation(['setting', 'components', 'chat']);
   const agentId = useAgentId();
   const toggleAgentMode = useToggleAgentMode();
-  const gatewayMode = useGatewayMode();
   const { canUseResource } = useChatInputResourceAccess();
-  const { canSelectAgentMode, currentMode, isAgentModeUnavailable } =
+  const { canSelectAgentMode, currentMode, isAgentMode, isAgentModeUnavailable, isModeLocked } =
     useEffectiveAgentMode(agentId);
   const { updateAgentConfig } = useUpdateAgentConfig();
   const { allowed: canCreate } = usePermission('create_content');
@@ -437,7 +435,7 @@ const Controls = ({ variant = 'popover' }: ControlsProps) => {
   const hasReasoningExtendParams = useAiInfraStore(
     aiModelSelectors.isModelHasReasoningControls(model, provider),
   );
-  const enableAgentMode = useAgentStore(agentByIdSelectors.getAgentEnableModeById(agentId));
+  const enableAgentMode = isAgentMode;
   const form = useForm();
   const [advancedOpen, setAdvancedOpen] = useState(() => getStoredOpen(ADVANCED_OPEN_STORAGE_KEY));
   const [modelConfigOpen, setModelConfigOpen] = useState(() =>
@@ -727,7 +725,7 @@ const Controls = ({ variant = 'popover' }: ControlsProps) => {
               title={t('settingModel.params.panel.chatMode')}
               action={
                 <Segmented
-                  disabled={!canCreate || !canUseResource}
+                  disabled={!canCreate || !canUseResource || isModeLocked}
                   size={'small'}
                   value={currentMode}
                   options={[
@@ -745,28 +743,15 @@ const Controls = ({ variant = 'popover' }: ControlsProps) => {
                 />
               }
               tooltip={
-                isAgentModeUnavailable
-                  ? t('chatMode.agentUnsupported', { ns: 'chat' })
-                  : t(currentMode === 'agent' ? 'chatMode.agentDesc' : 'chatMode.chatDesc', {
-                      ns: 'chat',
-                    })
+                isModeLocked
+                  ? t('chatMode.locked', { ns: 'chat' })
+                  : isAgentModeUnavailable
+                    ? t('chatMode.agentUnsupported', { ns: 'chat' })
+                    : t(currentMode === 'agent' ? 'chatMode.agentDesc' : 'chatMode.chatDesc', {
+                        ns: 'chat',
+                      })
               }
             />
-            {gatewayMode.available && (
-              <ControlRow
-                title={t('gatewayMode.cardTitle', { ns: 'chat' })}
-                tooltip={t('gatewayMode.desc', { ns: 'chat' })}
-                action={
-                  <Switch
-                    aria-label={t('gatewayMode.cardTitle', { ns: 'chat' })}
-                    checked={gatewayMode.enabled}
-                    loading={gatewayMode.loading}
-                    size={'small'}
-                    onChange={gatewayMode.onChange}
-                  />
-                }
-              />
-            )}
             <ControlRow
               tag="compression"
               title={t('settingModel.params.panel.contextCompression')}
