@@ -10,6 +10,10 @@ on:
     - cron: '0 */6 * * *' # every 6 hours
   workflow_dispatch:
 
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
 jobs:
   sync_latest_from_upstream:
     name: Sync latest commits from upstream repo
@@ -18,56 +22,150 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          # SYNC_TOKEN is a PAT with Contents + Workflows write. The built-in
+          # GITHUB_TOKEN can never receive the `workflows` scope, so pushing a
+          # merge that touches .github/workflows/* requires this token.
+          token: ${{ secrets.SYNC_TOKEN }}
+          fetch-depth: 0
 
       - name: Record pre-sync head
         id: pre
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - name: Sync upstream changes
-        id: sync
-        uses: aormsby/Fork-Sync-With-Upstream-action@v3.4
-        with:
-          upstream_sync_repo: lobehub/lobehub
-          upstream_sync_branch: canary
-          target_sync_branch: canary
-          # GITHUB_TOKEN can never receive the `workflows` scope, so any upstream
-          # change under .github/workflows/ makes the push fail with
-          # "refusing to allow a GitHub App to create or update workflow".
-          # SYNC_TOKEN is a repo secret holding a PAT with Contents + Workflows
-          # write access; it is required to keep this sync working.
-          target_repo_token: ${{ secrets.SYNC_TOKEN }}
-          test_mode: false
-
-      # A push made with a token does not raise the `push` event that
-      # fork-canary-ghcr.yml listens for, so synced code changes would otherwise
-      # never rebuild the image. Dispatch the build explicitly — but only when
-      # the sync actually touched something the image depends on, because
-      # `workflow_dispatch` ignores the `paths-ignore` filter in that workflow.
+      # Native git merge instead of aormsby/Fork-Sync-With-Upstream-action.
       #
-      # The dispatch uses the built-in GITHUB_TOKEN (this job already requests
-      # `actions: write`). It only needs to *start* a run, not to push commits,
-      # so the missing `workflows` scope is irrelevant here.
-      - name: Dispatch image build when code changed
-        if: steps.sync.outputs.has_new_commits == 'true'
+      # The action aborts the whole job on ANY merge conflict. That is wrong for
+      # this fork: the pure-mode feature wraps `contextEngineeringDetailed`'s
+      # inputs, so every upstream refactor of that call site conflicts, and a
+      # daily conflict would block *backend* updates from landing too.
+      #
+      # Policy below keeps one bad frontend conflict from stalling the deploy:
+      #   * conflicts inside the known frontend files  -> take upstream (theirs),
+      #     so the tree stays self-consistent and the image still builds
+      #   * conflicts anywhere else                    -> fail loudly, no guessing
+      # A skipped file is reported in the job summary and in an issue, so the
+      # fork's frontend feature can be re-applied deliberately.
+      - name: Merge upstream canary
+        id: merge
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          BASE_SHA: ${{ steps.pre.outputs.sha }}
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
         run: |
           set -euo pipefail
 
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream https://github.com/lobehub/lobehub.git 2>/dev/null || true
+          git fetch --no-tags upstream canary
+
+          if git merge-base --is-ancestor upstream/canary HEAD; then
+            echo "Already up to date with upstream/canary."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if git merge --no-edit upstream/canary; then
+            echo "Clean merge."
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "skipped=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          mapfile -t conflicted < <(git diff --name-only --diff-filter=U)
+          echo "Conflicted files:"
+          printf '  %s\n' "${conflicted[@]}"
+
+          KNOWN_FRONTEND=(
+            "src/services/chat/index.ts"
+            "src/services/chat/mecha/contextEngineering.ts"
+          )
+
+          skipped=()
+          blockers=()
+          for f in "${conflicted[@]}"; do
+            matched=0
+            for k in "${KNOWN_FRONTEND[@]}"; do
+              [ "$f" = "$k" ] && matched=1 && break
+            done
+            if [ "$matched" = "1" ]; then
+              git checkout --theirs -- "$f"
+              git add "$f"
+              skipped+=("$f")
+            else
+              blockers+=("$f")
+            fi
+          done
+
+          if [ "${#blockers[@]}" -gt 0 ]; then
+            echo "::error::Conflict outside the auto-resolvable set: ${blockers[*]}"
+            exit 1
+          fi
+
+          git commit -m "Merge upstream canary (auto-resolved known frontend conflicts)"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          printf -v joined '%s ' "${skipped[@]}"
+          echo "skipped=${joined% }" >> "$GITHUB_OUTPUT"
+
+      - name: Report skipped fork patches
+        if: steps.merge.outputs.changed == 'true' && steps.merge.outputs.skipped != ''
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+          SKIPPED: ${{ steps.merge.outputs.skipped }}
+          PRE_SHA: ${{ steps.pre.outputs.sha }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Upstream sync took upstream's side on:"
+            echo ""
+            printf -- "- \`%s\`\n" $SKIPPED
+            echo ""
+            echo "The fork's **pure mode** (\`enableZeroSystemPrompt\`) wrapping those"
+            echo "call sites was dropped so the tree stays buildable. Re-apply it with"
+            echo "a real refactor, not a blind \`git checkout --ours\`."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          title="Upstream sync dropped fork patch in frontend chat service"
+          body="Sync \`${PRE_SHA:0:8}..canary\` hit conflicts and resolved them by taking "
+          body+="upstream's version of:"$'\n\n'
+          for f in $SKIPPED; do body+="- \`$f\`"$'\n'; done
+          body+=$'\n'"This keeps the arm64 image buildable and the backend deployable, but the '
+          body+="fork's pure-mode feature is inactive at those call sites until someone "
+          body+="re-applies it."
+
+          existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
+            --search "in:title $title" --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          fi
+
+      - name: Push merged canary
+        if: steps.merge.outputs.changed == 'true'
+        run: git push origin canary
+
+      # A push made with a token does not raise the `push` event that
+      # fork-canary-ghcr.yml listens for, so the build is dispatched explicitly.
+      # Skip it when the merge touched nothing the image depends on.
+      - name: Dispatch image build when code changed
+        if: steps.merge.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+          BASE_SHA: ${{ steps.pre.outputs.sha }}
+        run: |
+          set -euo pipefail
           changed="$(gh api \
             "repos/${GITHUB_REPOSITORY}/compare/${BASE_SHA}...canary" \
             --jq '.files[].filename' 2>/dev/null || true)"
-
           if [ -z "$changed" ]; then
             echo "Could not list changed files; dispatching to be safe."
             gh workflow run fork-canary-ghcr.yml --repo "$GITHUB_REPOSITORY" --ref canary
             exit 0
           fi
-
           if printf '%s\n' "$changed" | grep -qvE '^(\.github/|.*\.md$)'; then
             echo "Non-doc/non-workflow changes detected; dispatching image build."
             gh workflow run fork-canary-ghcr.yml --repo "$GITHUB_REPOSITORY" --ref canary
           else
             echo "Only workflow/doc changes; skipping image build."
-          fi 
+          fi
