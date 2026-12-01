@@ -4,6 +4,10 @@ export default {
   'directMention.progress.thinking': 'Thinking…',
   'directMention.progress.usingTool': 'Using {{name}}…',
   'directMention.progress.viewFullRecord': 'View full record',
+  'heteroAgent.executionTarget.wakeNoDeviceTime':
+    'No cloud device time left. Upgrade your plan or add balance to wake this device.',
+  'heteroAgent.executionTarget.wakeRunningLimit':
+    'Your plan runs no more cloud devices at once. Let another device pause first.',
   'sharePage.app.linkCopied': 'Link copied',
 
   'sharePage.app.open': 'Open app',
@@ -1115,7 +1119,15 @@ export default {
     "Couldn't carry your message to a new conversation. It's still here; try again.",
   'input.idleCache.info':
     'Right after a reply, the model can reuse what it just read, so continuing costs about {{usual}}. After a longer pause it has to read the whole conversation again. For a new question, a new conversation costs less, and what you typed comes along. Amounts are estimates.',
+  'input.idleCache.modelChangedInfo':
+    "A different model can't reuse what the previous one already read, so the next reply reads the whole conversation again. For a new question, a new conversation costs less, and what you typed comes along. Amounts are estimates.",
+  'input.idleCache.modelChangedTitle':
+    'Switched models: the next reply re-reads this conversation, about {{amount}}',
   'input.idleCache.newTopic': 'New conversation to save',
+  'input.idleCache.toolsChangedInfo':
+    "After the tools change, the model can't reuse what it already read, so the next reply reads the whole conversation again. For a new question, a new conversation costs less, and what you typed comes along. Amounts are estimates.",
+  'input.idleCache.toolsChangedTitle':
+    'Tools changed: the next reply re-reads this conversation, about {{amount}}',
   'input.idleCache.title': 'This conversation is long: the next reply costs about {{amount}}',
   'input.inputCompletionError.retry': 'Retry',
   'input.inputCompletionError.settings': 'Settings',
@@ -3551,6 +3563,8 @@ export default {
   'taskList.calendar.empty.description':
     'Automated tasks run on a schedule. Each run shows up here with its result and a short note.',
   'taskList.calendar.empty.title': 'No automated tasks yet',
+  'taskList.calendar.groupLabel': '{{name}} · {{count}} runs this day · {{status}}',
+  'taskList.calendar.groupLabelFailed': '{{name}} · {{count}} runs this day, {{failed}} failed',
   'taskList.calendar.monthFormat': 'MMMM YYYY',
   'taskList.calendar.more': '+{{count}} more',
   'taskList.calendar.nextMonth': 'Next month',

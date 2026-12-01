@@ -52,6 +52,7 @@ export const toContextSnapshot = ({
   projectInstructions,
   provider,
   revokedDocumentReads,
+  runtimePrompt,
   skillChanges,
   skillsConfig,
   systemRole,
@@ -130,6 +131,7 @@ export const toContextSnapshot = ({
     evalContext,
     group: agentGroup,
     projectInstructions,
+    runtimePrompt,
     userMemory: userMemory?.memories
       ? { enabled: true, fetchedAt: userMemory.fetchedAt, memories: userMemory.memories }
       : undefined,
