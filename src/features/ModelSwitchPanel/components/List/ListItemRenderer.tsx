@@ -139,13 +139,14 @@ export const ListItemRenderer = memo<ListItemRendererProps>(
                   newLabel={newLabel}
                   pricePlaceholder={item.type === 'featured-model-item' ? '—' : undefined}
                   provider={item.provider.id}
+                  restricted={restricted}
                   proBadgeLabel={
                     restricted ? getRestrictedLabel?.(item.model.id, item.provider.id) : undefined
                   }
                 />
               </DropdownMenuSubmenuTrigger>
               <DropdownMenuPortal>
-                <DropdownMenuPositioner anchor={null} placement="right" sideOffset={12}>
+                <DropdownMenuPositioner anchor={null} placement="rightTop" sideOffset={12}>
                   <DropdownMenuPopup className={styles.detailPopup}>
                     {disabledReason && <DisabledModelReason reason={disabledReason} />}
                     <ModelDetailPanel model={item.model.id} provider={item.provider.id} />
@@ -200,6 +201,7 @@ export const ListItemRenderer = memo<ListItemRendererProps>(
                   model={item.data.model}
                   newLabel={newLabel}
                   provider={singleProvider.id}
+                  restricted={restricted}
                   proBadgeLabel={
                     restricted
                       ? getRestrictedLabel?.(item.data.model.id, singleProvider.id)
@@ -208,7 +210,7 @@ export const ListItemRenderer = memo<ListItemRendererProps>(
                 />
               </DropdownMenuSubmenuTrigger>
               <DropdownMenuPortal>
-                <DropdownMenuPositioner anchor={null} placement="right" sideOffset={16}>
+                <DropdownMenuPositioner anchor={null} placement="rightTop" sideOffset={16}>
                   <DropdownMenuPopup className={styles.detailPopup}>
                     {disabledReason && <DisabledModelReason reason={disabledReason} />}
                     <ModelDetailPanel model={item.data.model.id} provider={singleProvider.id} />

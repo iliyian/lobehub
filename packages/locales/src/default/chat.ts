@@ -9,6 +9,22 @@ export default {
   'heteroAgent.executionTarget.wakeRunningLimit':
     'Your plan runs no more cloud devices at once. Let another device pause first.',
   'sharePage.app.linkCopied': 'Link copied',
+  'heteroAgent.antigravityQuota.title': 'Antigravity quota',
+  'heteroAgent.antigravityQuota.tooltip': 'View Antigravity model quotas',
+  'heteroAgent.antigravityQuota.fiveHour': '5 hours',
+  'heteroAgent.antigravityQuota.remainingAmount': '{{amount}} remaining',
+  'heteroAgent.antigravityQuota.unknown': 'Unknown',
+  'heteroAgent.antigravityQuota.disabled': 'Unavailable',
+  'heteroAgent.antigravityQuota.authRequired':
+    'Sign in with agy on the execution device, then try again.',
+  'heteroAgent.antigravityQuota.cliNotFound':
+    'Antigravity CLI was not found on this device. Install agy, then refresh.',
+  'heteroAgent.antigravityQuota.unsupported':
+    'Update agy to a version that supports structured quota queries, then refresh.',
+  'heteroAgent.antigravityQuota.timeout':
+    'The quota query timed out. Check the device connection and try again.',
+  'heteroAgent.antigravityQuota.error':
+    'Could not query Antigravity quota. Check the device and try again.',
 
   'sharePage.app.open': 'Open app',
   'sharePage.app.help': 'Trouble opening the app?',
@@ -770,7 +786,7 @@ export default {
   'heteroAgent.claudeQuota.manage.pool.none': 'Not bound',
   'heteroAgent.claudeQuota.manage.pool.missing': 'Deleted pool',
   'heteroAgent.claudeQuota.manage.pool.envOverride':
-    "This agent's environment picks its own Claude login, so its runs don't use the pool.",
+    "This agent's environment picks its own login (a config directory or API key), so its runs don't use the pool.",
   'heteroAgent.claudeQuota.manage.pool.hint':
     'Bind a pool to let each run pick an account with quota and a device signed in to it.',
   'heteroAgent.claudeQuota.manage.pool.boundHint':
@@ -781,6 +797,7 @@ export default {
   'heteroAgent.accountPool.error.title.exhausted': 'Every account in the pool is out of quota',
   'heteroAgent.accountPool.error.title.not-found': 'The bound account pool no longer exists',
   'heteroAgent.accountPool.error.title.offline': 'No device for the pool is online',
+  'heteroAgent.accountPool.error.title.outdated': 'The pool devices need an update',
   'heteroAgent.accountPool.error.title.provider-mismatch':
     'The account pool is for another agent type',
   'heteroAgent.accountPool.error.desc.empty':
@@ -794,6 +811,8 @@ export default {
     'Bind the agent to another pool or a device in its environment settings.',
   'heteroAgent.accountPool.error.desc.offline':
     'Accounts with quota are signed in on devices that are offline. Bring one online, then retry.',
+  'heteroAgent.accountPool.error.desc.outdated':
+    'The online devices signed in to accounts with quota run a LobeHub CLI or desktop app too old to route Codex accounts. Update it on one of them, then retry.',
   'heteroAgent.accountPool.error.desc.provider-mismatch':
     'Bind the agent to a pool of its own type in its environment settings.',
   'heteroAgent.accountPool.error.viewPool': 'View pool',
@@ -4843,17 +4862,6 @@ export default {
   'worktreeRestore.waiting': 'Waiting for the worktree cleanup to finish before restoring it…',
   'you': 'You',
   'sandboxDrive.root': 'Root',
-  'sandboxOptions.temporary': 'Temporary',
-  'sandboxDrive.title': 'Cloud drive',
-  'sandboxDrive.browseOther': 'Choose another folder…',
-  'sandboxDrive.fallback.directoryMissing':
-    'This folder no longer exists on the drive. Runs use a temporary sandbox until you pick another folder.',
-  'sandboxDrive.fallback.instanceUnavailable':
-    'This folder can’t be used here any more. Runs use a temporary sandbox until you pick another folder.',
-  'sandboxDrive.fallback.rootNotAllowed':
-    'The public drive’s root cannot be a working folder. This run will use a temporary sandbox; pick a folder.',
-  'sandboxDrive.fallback.instanceRebuildRequired':
-    'This private folder is on the public drive and can’t be used there. This run will use a temporary sandbox; pick another folder.',
   'input.costEstimate.hintUsd': 'Estimated cost: about {{amount}}',
   'input.costEstimate.usdPerMillionTokens': '{{amount}} / 1M tokens',
   'resource.artifacts.history.restoreFailedRetry':

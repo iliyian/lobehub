@@ -1529,7 +1529,12 @@ export default {
   'settingAgent.driver.brings.harness': 'You choose the model, tools, and instruction.',
   'settingAgent.driver.brings.hetero':
     'Brings its own model, tools and instruction; you set where it runs.',
+  'settingAgent.driver.brings.heteroInstruction':
+    'Brings its own model and tools and follows your core instruction too; you set where it runs.',
+  'settingAgent.driver.switchAddsPrompt':
+    "The core instruction is added after {{name}}'s own system prompt.",
   'settingAgent.driver.switchBackHarness': 'The core instruction and tools take effect again.',
+  'settingAgent.driver.switchBackHarnessTools': 'Tools take effect again.',
   'settingAgent.driver.switchFailed': 'Could not switch. Try again.',
   'settingAgent.driver.switchKeepTopics':
     'Existing topics are kept; new messages are handled by {{name}}.',
@@ -1593,7 +1598,7 @@ export default {
   'settingAgent.device.cloudHost.title': 'Cloud host',
   'settingAgent.device.cloudHost.desc':
     'Keeps its files, keeps running while you are away, sleeps when idle.',
-  'settingAgent.device.cloudHost.soon': 'Coming soon',
+  'settingAgent.device.cloudHost.locked': 'Plus and up',
   'settingAgent.device.sandbox.title': 'Cloud sandbox',
   'settingAgent.device.sandbox.desc':
     'A temporary environment; its files are discarded when the session ends.',
@@ -2500,6 +2505,7 @@ When I am ___, I need ___
   'trash.untitled': 'Untitled',
   'trash.workspaceDesc':
     'Public shows the shared content members deleted. Private shows only the private content you deleted, and no one else can see it. Deleted items stay here for {{days}} days and can be restored. After that they are removed permanently.',
+  'workspace.apiKey.viewUsageInConsole': 'View usage in console',
   'workspace.create.descPlaceholder': 'Describe what this workspace is for (optional)',
   'workspace.create.namePlaceholder': 'e.g. Acme Team',
   'workspace.create.submit': 'Create workspace',
@@ -3107,6 +3113,13 @@ When I am ___, I need ___
   'workspace.auditLog.actions.api_key.revoked': 'API key revoked',
   'workspace.auditLog.actions.api_key.rotated': 'API key rotated',
   'workspace.auditLog.actions.api_key.updated': 'API key updated',
+  'workspace.auditLog.actions.oauth_app.created': 'OAuth app created',
+  'workspace.auditLog.actions.oauth_app.deleted': 'OAuth app deleted',
+  'workspace.auditLog.actions.oauth_app.disabled': 'OAuth app disabled',
+  'workspace.auditLog.actions.oauth_app.enabled': 'OAuth app enabled',
+  'workspace.auditLog.actions.oauth_app.secret_rotated': 'OAuth app secret rotated',
+  'workspace.auditLog.actions.oauth_app.updated': 'OAuth app updated',
+  'workspace.auditLog.actions.oauth_app.user_revoked': "User's OAuth app access revoked",
   'workspace.auditLog.actions.credential.created': 'Credential created',
   'workspace.auditLog.actions.credential.deleted': 'Credential deleted',
   'workspace.auditLog.actions.credential.tested': 'Credential tested',
@@ -5410,13 +5423,15 @@ When I am ___, I need ___
   'subscriptionAccounts.tabs.capacity': 'Capacity',
   'subscriptionAccounts.tabs.pools': 'Pools',
   'subscriptionAccounts.filter.allPools': 'All pools',
+  'subscriptionAccounts.pools.dragHint':
+    'Drag to set the priority. Among accounts with similar quota left, the higher one runs first.',
   'subscriptionAccounts.pools.desc':
     'Agents bound to a pool run on the account with the most quota left, on a device signed in to it.',
   'subscriptionAccounts.pools.create': 'New pool',
   'subscriptionAccounts.pools.edit': 'Edit',
   'subscriptionAccounts.pools.form.createTitle': 'New account pool',
   'subscriptionAccounts.pools.form.editTitle': 'Edit account pool',
-  'subscriptionAccounts.pools.form.namePlaceholder': 'Pool name, e.g. Shared Claude Max',
+  'subscriptionAccounts.pools.form.namePlaceholder': 'Pool name, e.g. Team subscriptions',
   'subscriptionAccounts.pools.form.descriptionPlaceholder': 'Description (optional)',
   'subscriptionAccounts.pools.saveFailed': "Couldn't save the pool. Try again.",
   'subscriptionAccounts.pools.loadFailed': "Couldn't load account pools",
@@ -5446,6 +5461,7 @@ When I am ___, I need ___
   'subscriptionAccounts.pools.skip.disabled': 'Out of rotation',
   'subscriptionAccounts.pools.skip.exhausted': 'Used up',
   'subscriptionAccounts.pools.skip.offline': 'Device offline',
+  'subscriptionAccounts.pools.skip.outdated': 'Device needs update',
   'subscriptionAccounts.pools.skip.no-device': 'No device',
   'subscriptionAccounts.pools.noDevice': 'Not signed in on a shared device',
   'subscriptionAccounts.pools.resets': 'Resets {{time}}',
