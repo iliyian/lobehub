@@ -138,6 +138,7 @@ export interface ContextWorldSnapshot {
   discordContext?: DiscordContext;
   evalContext?: EvalContext;
   group?: AgentGroupConfig;
+  inlineVisuals?: boolean;
   projectInstructions?: ProjectInstructionFile[];
   /** `none`: leave out every injector that is LobeHub's own runtime prompt. */
   runtimePrompt?: 'none';
