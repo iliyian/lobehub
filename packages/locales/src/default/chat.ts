@@ -3016,6 +3016,7 @@ export default {
   'goalProcess.addTask.descriptionLabel': 'Instruction (optional)',
   'goalProcess.addTask.descriptionPlaceholder':
     'Deliverable, constraints, and how the result will be judged',
+  'goalProcess.originalInput': 'Original input',
   'goalProcess.requirementPlaceholder': 'Describe what counts as done…',
   'goalProcess.requirementSaveFailed':
     'Failed to save the requirement — it will retry on your next edit',
@@ -4955,6 +4956,10 @@ export default {
   'shareModal.downloadFailedRetry': "Couldn't download the PDF. Check your network and try again.",
   'shareModal.generation.updateFailedRetry':
     "Couldn't update the share link. Check your network and try again.",
+  'starterAgents.add': 'Add {{count}}',
+  'starterAgents.dismiss': 'Dismiss',
+  'starterAgents.failed': "Couldn't add some of them. Try again.",
+  'starterAgents.title': 'Meet new friends',
   'taskDetail.statusCascade.applyFailedRetry':
     "Couldn't update the task status. Check your network and try again.",
 };
