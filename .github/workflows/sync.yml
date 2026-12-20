@@ -133,12 +133,15 @@ jobs:
           body+="fork's pure-mode feature is inactive at those call sites until someone "
           body+="re-applies it."
 
+          # Issues may be disabled on the fork; never fail the sync over reporting.
           existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
-            --search "in:title $title" --json number --jq '.[0].number // empty')
+            --search "in:title $title" --json number --jq '.[0].number // empty' 2>/dev/null || true)
           if [ -n "$existing" ]; then
-            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$body" 2>/dev/null || \
+              echo "Could not comment on tracking issue; see step summary."
           else
-            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body" 2>/dev/null || \
+              echo "Could not create tracking issue (issues may be disabled); see step summary."
           fi
 
       - name: Push merged canary
