@@ -1,6 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 
-import type { AgentSenderMetadata, ComposerUserMessage, MessageMetadata } from '@lobechat/types';
+import type {
+  AgentSenderMetadata,
+  ComposerUserMessage,
+  FollowUpBehavior,
+  MessageMetadata,
+} from '@lobechat/types';
 import {
   COMPOSER_USER_MESSAGE_METADATA_KEYS,
   mergeMcpAppSource,
@@ -14,10 +19,19 @@ import { assertCanUseWorkspaceAgent } from '@/server/routers/lambda/_helpers/wor
 import { foldLegacyUserMessageFields } from '@/server/routers/lambda/aiAgent/execSchemas';
 import { assertCanUseAgentRunConversation } from '@/server/routers/lambda/aiAgent/guards';
 import { redisService } from '@/server/services/redis';
-import type { SteerQueueEntry, SteerQueueScope } from '@/server/services/redis/steerQueue';
+import {
+  type SteerQueueEntry,
+  type SteerQueueScope,
+  SteerQueueUnavailableError,
+} from '@/server/services/redis/steerQueue';
 
 import { type ComposerRunContext, type ComposerRunRequest, startComposerRun } from '../composerRun';
-import { readFollowUpMode } from './followUpMode';
+import { followUpsSentAt } from '../sentAt';
+import {
+  createFollowUpModeResolver,
+  entryFollowUpMode,
+  takeLeadingSteers,
+} from './entryFollowUpMode';
 import { findOwnLiveRuns, isRunAlive } from './liveRuns';
 
 const log = debug('lobe-server:steer-queue');
@@ -61,6 +75,11 @@ export interface QueuedFollowUp extends SteerQueueEntry {
    * mentions). Never used to run it.
    */
   composer?: { editorData?: Record<string, unknown>; filesPreview?: Record<string, unknown>[] };
+  /**
+   * The Follow-up behavior it was sent with, when not the owner's setting
+   * (Cmd/Ctrl+Enter sends with the opposite one). Unset: the setting decides.
+   */
+  followUpMode?: FollowUpBehavior;
   request: QueuedFollowUpRequest;
   /**
    * Queued by a parent agent for its running `callSubAgent` child (see
@@ -254,7 +273,12 @@ export const drainOwnFollowUps = async (
     });
   const drained = await drain().catch((error) => {
     log('[%s] Drain %s failed, reading it back once: %O', operationId, drainId, error);
-    return drain();
+    // The failed drain was sent and may have taken the batch. A read-back that
+    // found the circuit open (that failure opened it) sent nothing and settles
+    // nothing, so report the drain's own failure rather than a clean outage.
+    return drain().catch((retryError) => {
+      throw retryError instanceof SteerQueueUnavailableError ? error : retryError;
+    });
   });
 
   const entries = drained
@@ -372,13 +396,17 @@ export const startQueuedFollowUp = async (
   if (drained.entries.length === 0) return;
 
   // One author per turn; the run this starts picks the others up when it ends.
-  // Queue mode starts one follow-up per turn the same way.
+  // A head sent in Queue mode starts alone, one follow-up per turn; Steer
+  // ones go together, up to the first follow-up sent in Queue mode.
   const sameSender = takeSameSenderFollowUps(drained.entries);
   const { agentSender } = sameSender;
-  const oneEach = (await readFollowUpMode(ctx.db, ctx.userId)) === 'queue';
-  const entries = oneEach ? sameSender.taken.slice(0, 1) : sameSender.taken;
+  const resolveMode = createFollowUpModeResolver(ctx.db, ctx.userId);
+  const oneEach = (await resolveMode(entryFollowUpMode(sameSender.taken[0]))) === 'queue';
+  const entries = oneEach
+    ? sameSender.taken.slice(0, 1)
+    : await takeLeadingSteers(sameSender.taken, resolveMode);
   const rest = drained.entries.filter((entry) => !entries.includes(entry));
-  await returnFollowUps(scope, drained, rest, oneEach ? 'one turn each' : 'sent by another author');
+  await returnFollowUps(scope, drained, rest, oneEach ? 'one turn each' : 'waits for its own turn');
 
   const merged = mergeQueuedFollowUps(entries);
   const userMessageId = queuedUserMessageId(ctx.userId, entries, merged);
@@ -429,6 +457,8 @@ export const startQueuedFollowUp = async (
         // A drained follow-up starts its own turn — it did not steer the run
         // it waited behind, so the user message stays unmarked.
         queuedSuccessor: true,
+        // It was sent when queued, not when the run it waited behind ended.
+        sentAt: followUpsSentAt(entries),
       },
     );
     log(

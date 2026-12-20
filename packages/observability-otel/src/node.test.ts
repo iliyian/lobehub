@@ -1,9 +1,10 @@
 import type { ViewOptions } from '@opentelemetry/sdk-metrics';
 import { AggregationType, MeterProvider, MetricReader } from '@opentelemetry/sdk-metrics';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   attributesCommon,
+  attributesForEnv,
   buildMetricViews,
   parseMetricsDropPatterns,
   register,
@@ -188,5 +189,49 @@ describe('OTEL_METRICS_DROP', () => {
     expect(mocks.nodeSdkOptions?.views).toEqual([
       { aggregation: { type: AggregationType.DROP }, instrumentName: 'fts_search_backend_*' },
     ]);
+  });
+});
+
+const PLATFORM_ENV_KEYS = [
+  'APP_GIT_REF',
+  'APP_GIT_SHA',
+  'APP_VERSION',
+  'DEPLOYMENT_ID',
+  'OTEL_RESOURCE_ATTRIBUTES',
+] as const;
+
+const stubPlatformEnv = (values: Partial<Record<(typeof PLATFORM_ENV_KEYS)[number], string>>) => {
+  for (const key of PLATFORM_ENV_KEYS) vi.stubEnv(key, values[key]);
+};
+
+describe('build and environment attributes', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('reads the build identity a container image carries', () => {
+    stubPlatformEnv({
+      APP_GIT_REF: 'main',
+      APP_GIT_SHA: '0123456789abcdef0123456789abcdef01234567',
+      APP_VERSION: '0123456',
+      DEPLOYMENT_ID: 'deploy-123-1',
+      OTEL_RESOURCE_ATTRIBUTES: 'deployment.environment.name=production,k8s.pod.name=app-0',
+    });
+
+    const attributes = attributesForEnv();
+
+    expect(attributes).toMatchObject({
+      'deployment.id': 'deploy-123-1',
+      'env': 'production',
+      'service.version': '0123456',
+      'vcs.ref.head.name': 'main',
+      'vcs.ref.head.revision': '0123456789abcdef0123456789abcdef01234567',
+    });
+  });
+
+  it('leaves env unset when OTEL_RESOURCE_ATTRIBUTES names no environment', () => {
+    stubPlatformEnv({ OTEL_RESOURCE_ATTRIBUTES: 'k8s.pod.name=app-0' });
+
+    expect(attributesForEnv().env).toBeUndefined();
   });
 });

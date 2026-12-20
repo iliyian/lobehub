@@ -9,39 +9,44 @@ import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
 import { HttpInstrumentation } from '@opentelemetry/instrumentation-http';
 import { PgInstrumentation } from '@opentelemetry/instrumentation-pg';
 import type { DetectedResourceAttributes } from '@opentelemetry/resources';
-import { resourceFromAttributes } from '@opentelemetry/resources';
+import { envDetector, resourceFromAttributes } from '@opentelemetry/resources';
 import type { ViewOptions } from '@opentelemetry/sdk-metrics';
 import { AggregationType, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
 import { NodeSDK } from '@opentelemetry/sdk-node';
 import type { Sampler, SpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { BatchSpanProcessor } from '@opentelemetry/sdk-trace-base';
-import { ATTR_SERVICE_NAME, ATTR_SERVICE_VERSION } from '@opentelemetry/semantic-conventions';
+import {
+  ATTR_DEPLOYMENT_ENVIRONMENT_NAME,
+  ATTR_SERVICE_NAME,
+  ATTR_SERVICE_VERSION,
+} from '@opentelemetry/semantic-conventions';
 
 /**
- * One opaque ID per Node.js process matches the Vercel instance lifetime, including Fluid
- * Compute reuse across concurrent invocations.
+ * One opaque ID per Node.js process.
  * @see https://opentelemetry.io/docs/specs/semconv/resource/service/
  */
 const SERVICE_INSTANCE_ID = randomUUID();
 
-export function attributesForVercel(): DetectedResourceAttributes {
+/**
+ * The deployment environment named in `OTEL_RESOURCE_ATTRIBUTES`, parsed with the SDK's own
+ * environment detector so both places read the variable the same way.
+ */
+function deploymentEnvironmentFromResourceEnv(): string | undefined {
+  const value = envDetector.detect().attributes?.[ATTR_DEPLOYMENT_ENVIRONMENT_NAME];
+  return typeof value === 'string' && value ? value : undefined;
+}
+
+/**
+ * Build identity. Container images carry it as `DEPLOYMENT_ID` and `APP_*` environment variables
+ * set at build time. `DEPLOYMENT_ID` names one build, so it changes on every rebuild of the same commit, while
+ * `service.version` is the release version or short commit SHA.
+ */
+export function attributesForBuild(): DetectedResourceAttributes {
   return {
-    // Vercel.
-    // https://vercel.com/docs/projects/environment-variables/system-environment-variables
-    // Vercel Env set as top level attribute for simplicity. One of 'production', 'preview' or 'development'.
-    'env': process.env.VERCEL_ENV || process.env.NEXT_PUBLIC_VERCEL_ENV,
-
-    'vercel.branch_host':
-      process.env.VERCEL_BRANCH_URL || process.env.NEXT_PUBLIC_VERCEL_BRANCH_URL || undefined,
-    'vercel.deployment_id': process.env.VERCEL_DEPLOYMENT_ID || undefined,
-    'vercel.host': process.env.VERCEL_URL || process.env.NEXT_PUBLIC_VERCEL_URL || undefined,
-    'vercel.project_id': process.env.VERCEL_PROJECT_ID || undefined,
-    'vercel.region': process.env.VERCEL_REGION,
-    'vercel.runtime': process.env.NEXT_RUNTIME || 'nodejs',
-    'vercel.sha':
-      process.env.VERCEL_GIT_COMMIT_SHA || process.env.NEXT_PUBLIC_VERCEL_GIT_COMMIT_SHA,
-
-    'service.version': process.env.VERCEL_DEPLOYMENT_ID,
+    'deployment.id': process.env.DEPLOYMENT_ID || undefined,
+    'service.version': process.env.APP_VERSION || undefined,
+    'vcs.ref.head.name': process.env.APP_GIT_REF || undefined,
+    'vcs.ref.head.revision': process.env.APP_GIT_SHA || undefined,
   };
 }
 
@@ -55,7 +60,13 @@ export function attributesForNodejs(): DetectedResourceAttributes {
 
 export function attributesForEnv(): DetectedResourceAttributes {
   return {
-    ...attributesForVercel(),
+    /**
+     * A top-level attribute for simplicity: callers also spread these attributes into metric and
+     * span attributes, where resource attributes are not visible. It follows
+     * `deployment.environment.name`.
+     */
+    env: deploymentEnvironmentFromResourceEnv(),
+    ...attributesForBuild(),
     ...attributesForNodejs(),
   };
 }

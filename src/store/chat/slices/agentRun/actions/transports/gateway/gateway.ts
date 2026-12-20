@@ -24,6 +24,7 @@ import type {
 import { getGatewayServerConfig, resolveGatewayModeEnabled } from '@/helpers/gatewayMode';
 import { canUseGatewayProtocolV2 } from '@/helpers/gatewayProtocol';
 import { trackProductUsageEvent } from '@/libs/analytics/productUsageEvent';
+import { RUN_SETTLE_DELAY_MS } from '@/libs/realtime/hub';
 import { aiAgentService } from '@/services/aiAgent';
 import { getLlmExecutorDeclarationFor, getLlmRelayClientId } from '@/services/llmRelay';
 import { messageService } from '@/services/message';
@@ -73,7 +74,9 @@ import { flagQueuedMessagesOnRunStart, syncQueuedMessagesFlag } from './queuedMe
 import { watchQuietRun } from './quietRunWatch';
 import { gatewayRunOperationMetadata, isLocalStopNotice } from './runOperationMetadata';
 import { isCompletedRuntimeEnd } from './runtimeEndReason';
+import { handoffCreatedTopic } from './seedNewTopicMessages';
 import * as serverSteerQueue from './serverSteerQueue';
+import { createSessionEndResync } from './sessionEndResync';
 import { isRunOverByMarker } from './silentEndMarker';
 import { watchSubAgentRun, type WatchSubAgentRunParams } from './watchSubAgentRun';
 
@@ -316,6 +319,23 @@ export class GatewayActionImpl {
   };
 
   /**
+   * Re-read the topic list a run's transition touched, at once and again after
+   * the hub's settle delay. The notice can beat the run's own writes (the
+   * topic's `runningOperation` marker, the operation row's status) to the
+   * database, and nothing else re-reads the list for a run started elsewhere:
+   * the first read alone could show a CLI-started run as idle until the next
+   * focus, or keep a finished one spinning. Two reads per transition, no poll.
+   */
+  #refreshRunTopicList = (agentId: string, groupId?: string): void => {
+    const key = topicMapKey({ agentId, groupId });
+    const refresh = () => {
+      this.#get().refreshTopic(key).catch(console.error);
+    };
+    refresh();
+    setTimeout(refresh, RUN_SETTLE_DELAY_MS);
+  };
+
+  /**
    * React to a run this tab is not streaming. The hub announces every op the
    * user owns, and for a run the server started on its own — a background
    * sub-agent's result waking its parent, a run from another tab — that notice
@@ -347,7 +367,7 @@ export class GatewayActionImpl {
       // the parent's turn ended) is not.
       if (operationSelectors.isInputLoadingByContext({ agentId, topicId })(state)) return;
 
-      state.refreshTopic(topicMapKey({ agentId, groupId })).catch(console.error);
+      this.#refreshRunTopicList(agentId, groupId);
       return;
     }
 
@@ -364,7 +384,7 @@ export class GatewayActionImpl {
       if (isLocalStopNotice(state.operations, lifecycle)) return;
       if (ended && !operationSelectors.isInputLoadingByContext({ agentId, topicId })(state)) {
         state.refreshMessages({ agentId, topicId }).catch(console.error);
-        state.refreshTopic(topicMapKey({ agentId, groupId })).catch(console.error);
+        this.#refreshRunTopicList(agentId, groupId);
       }
       return;
     }
@@ -576,6 +596,7 @@ export class GatewayActionImpl {
     let terminalSucceeded = false;
     let sessionCompleted = false;
     const eventBuffer = createGatewayEventBuffer((event) => onEvent?.(event));
+    const resync = createSessionEndResync(operationId, (event) => eventBuffer.push(event));
     const fireSessionComplete = (opts?: {
       authFailed?: boolean;
       completion?: AgentStreamSessionCompletion;
@@ -617,29 +638,21 @@ export class GatewayActionImpl {
       ) {
         terminalSucceeded = true;
       }
+      resync.observeEvent();
       eventBuffer.push(event);
     });
 
-    // Mux resume with a gap: the hub could not replay every missed event
-    // (its per-op buffer was trimmed), so the DB is the only complete record.
-    // Ride the `notify_update` path instead of a second refetch routine: the
-    // synthetic event goes through the same buffer → router → handler chain,
-    // so it lands in the handler's sequential queue after the replayed events
-    // and under its snapshot-generation guard.
+    // Mux resume with a gap: the DB is the only complete record.
     muxClient?.on('resume_complete', ({ gap }) => {
       if (superseded || !gap) return;
-      eventBuffer.push({
-        data: { reason: 'resume_gap' },
-        operationId,
-        stepIndex: 0,
-        timestamp: Date.now(),
-        type: 'notify_update',
-      });
+      resync.queue('resume_gap');
     });
 
     // Handle session completion
     client.on('session_complete', (completion) => {
       if (superseded) return;
+      // Without this op's terminal frame the final messages were never applied.
+      resync.onSessionComplete({ sessionCompleted, terminalReceived: receivedTerminalEvent });
       this.internal_cleanupGatewayConnection(operationId);
       fireSessionComplete({ completion });
     });
@@ -698,16 +711,8 @@ export class GatewayActionImpl {
           // terminal-missing completion only closes the op and settles the topic.
           // Retiring without it leaves the last text/tool state stale or absent,
           // and tearing the transport down cancels the reconnect that could have
-          // replayed it. Ride the `notify_update` path the gapped resume already
-          // uses: the DB is the complete record, and the synthetic event lands in
-          // the handler's sequential queue under its snapshot-generation guard.
-          eventBuffer.push({
-            data: { reason: 'silent_end' },
-            operationId,
-            stepIndex: 0,
-            timestamp: Date.now(),
-            type: 'notify_update',
-          });
+          // replayed it. The DB is the complete record (see `sessionEndResync`).
+          resync.queue('silent_end');
           fireSessionComplete();
           client.disconnect();
           cleanupOwnConnection();
@@ -826,8 +831,8 @@ export class GatewayActionImpl {
   };
 
   /** Withdraw a queued message (also from the server); `false`: already taken to deliver. */
-  withdrawQueuedMessage = (contextKey: string, messageId: string): Promise<boolean> =>
-    serverSteerQueue.withdrawQueuedMessage(this.#get, contextKey, messageId);
+  withdrawQueuedMessage = (...args: serverSteerQueue.WithdrawQueuedMessageArgs): Promise<boolean> =>
+    serverSteerQueue.withdrawQueuedMessage(this.#get, ...args);
 
   /**
    * Get the connection status for a specific operation.
@@ -1033,19 +1038,33 @@ export class GatewayActionImpl {
       console.error('[Gateway] onMessageAccepted callback failed:', error);
     }
 
+    // Keep execution identity separate from the conversation bucket that owns
+    // the streamed messages, and pivot `thread_..._new` onto the persisted thread.
+    const resolveThread = <T extends ConversationContext>(context: T): T =>
+      result.createdThreadId
+        ? { ...context, isNew: false, threadId: result.createdThreadId }
+        : context;
+    const resolvedExecutionContext = resolveThread({
+      ...executionContext,
+      topicId: result.topicId,
+    });
+    const resolvedMessageContext = resolveThread({ ...messageContext, topicId: result.topicId });
+    this.#get().moveVoiceMessages(messageContext, resolvedMessageContext);
+
     if (isCreateNewTopic && result.topicId) {
-      try {
-        await onTopicCreated?.(result.topicId);
-      } catch (error) {
-        console.error('[Gateway] onTopicCreated callback failed:', error);
-      }
+      await handoffCreatedTopic(this.#get, {
+        clientIds,
+        onTopicCreated,
+        parentOperationId,
+        resolvedMessageContext,
+        result,
+        sourceContext: messageContext,
+      });
     }
 
     let hasInterruptedAfterPersistence = false;
-    // Owner-scoped late interrupt, resolved to whether the server confirmed it.
     let lateInterruptConfirmed: Promise<boolean> | undefined;
-    // The fire-and-forget sidebar refetch below; it may install the server's
-    // `running` row after the interrupt has already been confirmed.
+    // The fire-and-forget sidebar refetch below may install a `running` row after stop settles.
     let topicRefresh: Promise<void> | undefined;
     const interruptIfCancelledAfterPersistence = () => {
       if (!abortSignal?.aborted) return false;
@@ -1078,22 +1097,6 @@ export class GatewayActionImpl {
       return true;
     };
     let cancelledAfterPersistence = interruptIfCancelledAfterPersistence();
-
-    // Keep execution identity separate from the conversation bucket that owns
-    // the streamed messages. They differ for callAgent/sub-agent runs.
-    // Pivot the optimistic `thread_..._new` bucket onto the persisted thread the
-    // server just created: with `threadId` set, `messageMapKey` ignores `isNew`
-    // and both contexts resolve to the real thread key.
-    const resolveThread = <T extends ConversationContext>(context: T): T =>
-      result.createdThreadId
-        ? { ...context, isNew: false, threadId: result.createdThreadId }
-        : context;
-    const resolvedExecutionContext = resolveThread({
-      ...executionContext,
-      topicId: result.topicId,
-    });
-    const resolvedMessageContext = resolveThread({ ...messageContext, topicId: result.topicId });
-    this.#get().moveVoiceMessages(messageContext, resolvedMessageContext);
 
     if (precreatedResult) {
       // V2 resolves the intervention before returning this continuation. Apply

@@ -5,8 +5,8 @@
   "addedWhileAway": "We've introduced new features while you were away.",
   "allChangelog": "View all changelogs",
   "description": "Stay updated on the new features and improvements of {{appName}}",
-  "pagination.next": "Next Page",
-  "pagination.older": "View Historical Changes",
+  "pagination.next": "Next page",
+  "pagination.older": "View historical changes",
   "readDetails": "Read details",
   "title": "Changelog",
   "versionDetails": "Version details",
@@ -19,5 +19,6 @@
   "whatsNew.eyebrow": "What's new",
   "whatsNew.eyebrowStep": "What's new · {{current}} / {{total}}",
   "whatsNew.next": "Next",
+  "whatsNew.prev": "Back",
   "whatsNew.skip": "Skip"
 }

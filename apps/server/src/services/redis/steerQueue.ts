@@ -1,8 +1,23 @@
 import { RedisKeys } from '@/server/modules/Redis';
 
-import { getRedisServiceClient } from './client';
+import {
+  getPatientRedisServiceClient,
+  getRedisServiceClient,
+  getRedisServiceReadClient,
+} from './client';
 
+/** Every command that writes, on the short-timeout client behind the scope's circuit. */
 const getClient = () => getRedisServiceClient('agentSteer');
+/**
+ * A read with a safe answer without Redis (`[]`, `0`, unknown): patient, so a stall or a
+ * slow round trip does not fail it, and `null` while the circuit is open.
+ */
+const getReadClient = () => getRedisServiceReadClient('agentSteer');
+/**
+ * A read where "no Redis" must not read as "empty": patient, and it reads through an open
+ * circuit, since its caller would otherwise fail outright (see each use).
+ */
+const getPatientClient = () => getPatientRedisServiceClient('agentSteer');
 
 // A queue outlives a long run with room to spare; one abandoned by a run that
 // never ended expires instead of being replayed into a later, unrelated turn.
@@ -54,6 +69,19 @@ export class SteerQueueWriteUnknownError extends Error {
   constructor(cause: unknown) {
     super('The follow-up may or may not have been queued; retry with the same id', { cause });
     this.name = 'SteerQueueWriteUnknownError';
+  }
+}
+
+/**
+ * There was no Redis client (its circuit is open after failed commands, it
+ * could not connect, or Redis is off), so this call sent no command: nothing
+ * was taken, written or renewed. Unlike a command that failed after it was sent, the outcome is not
+ * in doubt; a caller that only polls can wait and try again.
+ */
+export class SteerQueueUnavailableError extends Error {
+  constructor(action: string) {
+    super(`Redis is unavailable to ${action}`);
+    this.name = 'SteerQueueUnavailableError';
   }
 }
 
@@ -242,6 +270,36 @@ for _, batch in ipairs(redis.call('HVALS', KEYS[2])) do
   end
 end
 return count
+`;
+
+/**
+ * The entries a run would take, in the order a drain would take them, read
+ * without taking them: those in a lapsed batch first (a drain returns them to
+ * the head of the queue, unbound — a join-only entry only for its own run),
+ * then the waiting ones bound to it or to nobody.
+ *
+ * KEYS[1] = queue; KEYS[2] = drained batches; ARGV[1] = operation id;
+ * ARGV[2] = now ms.
+ */
+const PEEK_SCRIPT = `${LUA_HELPERS}
+local items = {}
+for _, batch in ipairs(redis.call('HVALS', KEYS[2])) do
+  local expiry, batchItems = splitBatch(batch)
+  if expiry <= tonumber(ARGV[2]) then
+    -- Returned to the front one batch after another: a later batch lands ahead.
+    local front = {}
+    for _, item in ipairs(batchItems) do
+      local _, behind = header(item)
+      if not held(behind) or takes(item, ARGV[1]) then table.insert(front, item) end
+    end
+    for _, item in ipairs(items) do table.insert(front, item) end
+    items = front
+  end
+end
+for _, item in ipairs(redis.call('LRANGE', KEYS[1], 0, -1)) do
+  if takes(item, ARGV[1]) then table.insert(items, item) end
+end
+return items
 `;
 
 /** KEYS[1] = queue; ARGV[1] = entry id. Returns 1 when this call removed it. */
@@ -465,7 +523,7 @@ export const steerQueue = {
     { joinOnly = true }: { joinOnly?: boolean } = {},
   ): Promise<T[]> {
     const redis = await getClient();
-    if (!redis) throw new Error('Redis is unavailable to drain queued follow-ups');
+    if (!redis) throw new SteerQueueUnavailableError('drain queued follow-ups');
 
     return parseEntries<T>(
       await redis.eval<unknown>(
@@ -495,7 +553,7 @@ export const steerQueue = {
    */
   async settle(scope: SteerQueueScope, drainId: string, returnIds: string[] = []): Promise<void> {
     const redis = await getClient();
-    if (!redis) throw new Error('Redis is unavailable to settle queued follow-ups');
+    if (!redis) throw new SteerQueueUnavailableError('settle queued follow-ups');
 
     await redis.eval(
       SETTLE_SCRIPT,
@@ -517,7 +575,7 @@ export const steerQueue = {
    */
   async renew(scope: SteerQueueScope, drainId: string): Promise<boolean> {
     const redis = await getClient();
-    if (!redis) throw new Error('Redis is unavailable to renew queued follow-ups');
+    if (!redis) throw new SteerQueueUnavailableError('renew queued follow-ups');
 
     const renewed = await redis.eval<unknown>(
       RENEW_SCRIPT,
@@ -536,7 +594,7 @@ export const steerQueue = {
    */
   async putHeteroDelivery(operationId: string, messageId: string, delivery: unknown) {
     const redis = await getClient();
-    if (!redis) throw new Error('Redis is unavailable to record a delivered follow-up');
+    if (!redis) throw new SteerQueueUnavailableError('record a delivered follow-up');
 
     const key = RedisKeys.agentSteer.heteroDeliveries(operationId);
     await redis.hset(key, messageId, JSON.stringify(delivery));
@@ -545,8 +603,10 @@ export const steerQueue = {
 
   /** The deliveries a heterogeneous run still holds, by user message id. */
   async listHeteroDeliveries<T>(operationId: string): Promise<Record<string, T>> {
-    const redis = await getClient();
-    if (!redis) throw new Error('Redis is unavailable to read delivered follow-ups');
+    // Empty would be wrong: the run would renew none of the leases it holds, and the
+    // lapsed ones would be delivered a second time.
+    const redis = await getPatientClient();
+    if (!redis) throw new SteerQueueUnavailableError('read delivered follow-ups');
 
     const raw = (await redis.hgetall(RedisKeys.agentSteer.heteroDeliveries(operationId))) ?? {};
     return Object.fromEntries(
@@ -557,7 +617,7 @@ export const steerQueue = {
   /** Drops a delivery record once it is settled. */
   async removeHeteroDelivery(operationId: string, messageId: string): Promise<void> {
     const redis = await getClient();
-    if (!redis) throw new Error('Redis is unavailable to settle a delivered follow-up');
+    if (!redis) throw new SteerQueueUnavailableError('settle a delivered follow-up');
 
     await redis.hdel(RedisKeys.agentSteer.heteroDeliveries(operationId), messageId);
   },
@@ -572,8 +632,10 @@ export const steerQueue = {
   async boundOperations(
     scope: SteerQueueScope,
   ): Promise<{ operationIds: string[]; total: number }> {
-    const redis = await getClient();
-    if (!redis) throw new Error('Redis is unavailable to read queued follow-ups');
+    // Read-only, on the patient connection so a stall does not fail the run-end hand-back.
+    // It throws without Redis rather than answer "nothing waits".
+    const redis = await getPatientClient();
+    if (!redis) throw new SteerQueueUnavailableError('read queued follow-ups');
 
     const raw = await redis.eval<unknown>(LIST_SCRIPT, 1, keyOf(scope));
     const items = Array.isArray(raw)
@@ -600,7 +662,7 @@ export const steerQueue = {
    */
   async seal(operationId: string): Promise<void> {
     const redis = await getClient();
-    if (!redis) throw new Error('Redis is unavailable to seal a run');
+    if (!redis) throw new SteerQueueUnavailableError('seal a run');
 
     await redis.set(RedisKeys.agentSteer.sealedRun(operationId), '1', {
       px: QUEUE_TTL_SECONDS * 1000,
@@ -610,7 +672,7 @@ export const steerQueue = {
   /** Undoes {@link steerQueue.seal}: the run reads its queue again. */
   async unseal(operationId: string): Promise<void> {
     const redis = await getClient();
-    if (!redis) throw new Error('Redis is unavailable to unseal a run');
+    if (!redis) throw new SteerQueueUnavailableError('unseal a run');
 
     await redis.del(RedisKeys.agentSteer.sealedRun(operationId));
   },
@@ -620,7 +682,7 @@ export const steerQueue = {
    * {@link steerQueue.seal}); `undefined` without Redis.
    */
   async isSealed(operationId: string): Promise<boolean | undefined> {
-    const redis = await getClient();
+    const redis = await getReadClient();
     if (!redis) return;
 
     return (await redis.get(RedisKeys.agentSteer.sealedRun(operationId))) !== null;
@@ -628,7 +690,7 @@ export const steerQueue = {
 
   /** Number of entries `operationId` would take; `0` without Redis. */
   async length(scope: SteerQueueScope, operationId: string): Promise<number> {
-    const redis = await getClient();
+    const redis = await getReadClient();
     if (!redis) return 0;
 
     return Number(
@@ -643,9 +705,29 @@ export const steerQueue = {
     );
   },
 
+  /**
+   * The entries `operationId` would take, in the order a drain would take
+   * them (a lapsed batch's first), without taking them; `[]` without Redis.
+   */
+  async peek<T extends SteerQueueEntry>(scope: SteerQueueScope, operationId: string): Promise<T[]> {
+    const redis = await getReadClient();
+    if (!redis) return [];
+
+    return parseEntries<T>(
+      await redis.eval<unknown>(
+        PEEK_SCRIPT,
+        2,
+        keyOf(scope),
+        drainedKeyOf(scope),
+        operationId,
+        Date.now(),
+      ),
+    );
+  },
+
   /** Every waiting entry on the surface, oldest first. */
   async list<T extends SteerQueueEntry>(scope: SteerQueueScope): Promise<T[]> {
-    const redis = await getClient();
+    const redis = await getReadClient();
     if (!redis) return [];
 
     return parseEntries<T>(await redis.eval<unknown>(LIST_SCRIPT, 1, keyOf(scope)));
@@ -662,8 +744,11 @@ export const steerQueue = {
   async snapshot<T extends SteerQueueEntry>(
     scope: SteerQueueScope,
   ): Promise<{ delivering: T[]; waiting: T[] }> {
-    const redis = await getClient();
-    if (!redis) throw new Error('Redis is unavailable to read queued follow-ups');
+    // Empty would tell the client its follow-ups were delivered. The script's one write — a
+    // lapsed batch back to the queue — is what any later read or drain does, so a timeout
+    // that still lands, or a read on another connection, changes nothing.
+    const redis = await getPatientClient();
+    if (!redis) throw new SteerQueueUnavailableError('read queued follow-ups');
 
     const raw = await redis.eval<unknown>(
       SNAPSHOT_SCRIPT,
@@ -686,7 +771,10 @@ export const steerQueue = {
     id: string,
     options?: { remove?: boolean },
   ): Promise<SteerQueueEntryState | undefined> {
-    const redis = await getClient();
+    // Peeking reads through an open circuit: without an answer the caller can only
+    // fail (a retried append cannot tell stored from not). Removing writes, so it
+    // stays behind the circuit.
+    const redis = await (options?.remove ? getClient() : getPatientClient());
     if (!redis) return;
 
     return (await redis.eval<string>(

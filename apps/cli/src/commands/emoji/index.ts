@@ -13,12 +13,18 @@ import { confirm, outputJson } from '../../utils/format';
 import { log } from '../../utils/logger';
 import { uploadFileBuffer } from '../../utils/uploadLocalFile';
 import { parseImageParams } from '../generate/image';
+import {
+  EMOJI_MAX_SOURCE_BYTES,
+  type EmojiImage,
+  fitEmoji,
+  loadSharp,
+  SHARP_INSTALL_HINT,
+} from './fit';
 import { fstikNameStem, importFstikSet, parseFstikSetName } from './fstik';
 import { drawSticker, parseStickerSpec, resolveReference, stickerPrompt } from './make';
 import { EMOJI_EXTENSIONS, MANIFEST_FILE, readManifest, resolveStickerFile } from './manifest';
 
-/** The server's limits, checked first so a refused image is not uploaded. */
-const MAX_FILE_BYTES = 2 * 1024 * 1024;
+/** The image types the server takes, checked first so a refused image is not uploaded. */
 const FILE_TYPES = new Set(['image/gif', 'image/jpeg', 'image/png', 'image/webp']);
 
 const collect = (value: string, previous: string[]) => [...previous, value];
@@ -27,6 +33,9 @@ const fail = (message: string): never => {
   log.error(message);
   process.exit(1);
 };
+
+/** A custom emoji's id, as `<:name:emj_xxx>` carries it. */
+const EMOJI_ID = /^emj_[\dA-Za-z]{12}$/;
 
 /** What a Channel message carries to show the emoji; alone in a message it is a sticker. */
 const token = (emoji: { id: string; name: string }) => `<:${emoji.name}:${emoji.id}>`;
@@ -94,16 +103,22 @@ const PACK_OPTION = [
   'Put them in your pack with this name, made when there is none (default: your loose emojis)',
 ] as const;
 
-type EmojiImage = { buffer: Buffer; fileName: string; fileType: string };
+/** Every upload is made small first, so without sharp nothing is added: stop before any work. */
+const ensureSharp = async () => {
+  if (await loadSharp()) return true;
+  fail(SHARP_INSTALL_HINT);
+  return false;
+};
 
 /** How many images upload at once; the emojis are still made one by one, in order. */
 const UPLOAD_CONCURRENCY = 8;
 
-/** Uploads an emoji image and returns its file id. */
-const uploadEmojiImage = async (image: EmojiImage): Promise<string> => {
-  if (!FILE_TYPES.has(image.fileType))
+/** Makes an emoji image small and uploads it, returning its file id. */
+const uploadEmojiImage = async (source: EmojiImage): Promise<string> => {
+  if (!FILE_TYPES.has(source.fileType))
     throw new Error('An emoji is a PNG, JPEG, GIF or WebP image');
-  if (image.buffer.length > MAX_FILE_BYTES) throw new Error('An emoji image is at most 2 MB');
+  const { buffer, fileName, fileType } = await fitEmoji(source);
+  const image = { buffer, fileName, fileType };
   // Filed as a run's output, which keeps the upload out of the resource library.
   const file = await uploadFileBuffer(await getTrpcClient(), image, { source: 'tool-result' });
   return file.id;
@@ -258,7 +273,7 @@ export const registerEmojiCommand = (program: Command) => {
   emoji
     .command('add [files...]')
     .description(
-      'Add local images to your emojis (PNG, JPEG, GIF or WebP, at most 2 MB each), or a whole set from a manifest',
+      'Add local images to your emojis (PNG, JPEG, GIF or WebP), or a whole set from a manifest. Each is made small before upload: an animation to a 240 px GIF, a still image to 480 px, at most 1 MB. Needs sharp: `npm install -g sharp` once',
     )
     .option('--name <name>', 'Name for a single image (default: its file name)')
     .option('--keywords <list>', 'What a single image shows, comma-separated, e.g. "收到,敬礼"')
@@ -305,6 +320,7 @@ export const registerEmojiCommand = (program: Command) => {
           items = files.map((file) => ({ file, meta: single, source: file }));
         }
 
+        if (!(await ensureSharp())) return;
         const packId = await resolvePack(await getEmojiApi(), packName);
         const outcomes = await addEmojis(
           items.map((item) => ({
@@ -312,8 +328,8 @@ export const registerEmojiCommand = (program: Command) => {
               const file = options.manifest
                 ? await resolveStickerFile(path.dirname(item.file), path.basename(item.file))
                 : item.file;
-              if ((await stat(file)).size > MAX_FILE_BYTES)
-                throw new Error('An emoji image is at most 2 MB');
+              if ((await stat(file)).size > EMOJI_MAX_SOURCE_BYTES)
+                throw new Error('An emoji source image is at most 20 MB');
               const buffer = await readFile(file);
               const fileName = path.basename(file);
               return { buffer, fileName, fileType: await resolveMimeType(fileName, buffer) };
@@ -369,7 +385,7 @@ export const registerEmojiCommand = (program: Command) => {
       );
       if (toConvert > 0)
         console.log(
-          `${toConvert} of them are video or animated stickers. Convert each to an animated WebP of the same name first, e.g. with ffmpeg and img2webp:\n  ffmpeg -c:v libvpx-vp9 -i 01.webm -vf fps=20 frames/%03d.png && img2webp -loop 0 -lossy -q 75 -d 50 frames/*.png -o 01.webp`,
+          `${toConvert} of them are video or animated stickers. Convert each to an animated WebP of the same name first, e.g. with ffmpeg and img2webp:\n  ffmpeg -c:v libvpx-vp9 -i 01.webm -vf "fps=20,scale=240:240:force_original_aspect_ratio=decrease" frames/%03d.png && img2webp -loop 0 -lossy -q 75 -d 50 frames/*.png -o 01.webp`,
         );
       console.log(
         `Edit names and keywords in ${manifestPath}, then run: lh emoji add --manifest ${manifestPath}`,
@@ -379,7 +395,7 @@ export const registerEmojiCommand = (program: Command) => {
   emoji
     .command('make <descriptions...>')
     .description(
-      'Draw stickers with an image model and add them to your emojis; several descriptions make a set. Write "name=description" to name one',
+      'Draw stickers with an image model and add them to your emojis; several descriptions make a set. Write "name=description" to name one. Each is made small (480 px) before upload, which needs sharp: `npm install -g sharp` once',
     )
     .option(...PACK_OPTION)
     .option('-s, --style <text>', 'Character and art style shared by the whole set')
@@ -419,6 +435,8 @@ export const registerEmojiCommand = (program: Command) => {
           return fail((error as Error).message);
         }
 
+        // Images cost credits: without sharp none of them could be saved.
+        if (!(await ensureSharp())) return;
         const [client, api] = await Promise.all([getTrpcClient(), getEmojiApi()]);
         // Images cost credits: find out that emojis cannot be saved before drawing any.
         await api['emoji.favorites'].query();
@@ -477,6 +495,45 @@ export const registerEmojiCommand = (program: Command) => {
         );
       report(outcomes, options.json);
     });
+
+  emoji
+    .command('rename <target> [name]')
+    .description(
+      'Rename one of your emojis (its emj_ ID) or a pack you made (its title). Messages already sent show the new name',
+    )
+    .option(
+      '--keywords <list>',
+      'Also replace what the emoji shows, comma-separated, e.g. "收到,敬礼"',
+    )
+    .option('--json', 'Output JSON')
+    .action(
+      async (
+        target: string,
+        name: string | undefined,
+        options: { json?: boolean; keywords?: string },
+      ) => {
+        const api = await getEmojiApi();
+        const keywords = splitList(options.keywords);
+
+        if (EMOJI_ID.test(target)) {
+          if (name === undefined && !keywords) return fail('Give a new name, --keywords, or both');
+          const { data } = await api['emoji.update'].mutate({ emojiId: target, keywords, name });
+          if (options.json) return outputJson(data);
+          return console.log(`${pc.green('✓')} ${describe(data)}`);
+        }
+
+        if (keywords) return fail('--keywords is for an emoji, not a pack');
+        if (!name?.trim()) return fail('Give the pack a new title');
+        const { data: packs } = await api['emoji.packs'].query();
+        const pack = packs.find(
+          (item) => item.owned && (item.id === target || item.title === target.trim()),
+        );
+        if (!pack) return fail(`You made no pack named "${target}"`);
+        const { data } = await api['emoji.renamePack'].mutate({ packId: pack.id, title: name });
+        if (options.json) return outputJson(data);
+        console.log(`${pc.green('✓')} Renamed pack "${pack.title}" to "${data.title}"`);
+      },
+    );
 
   emoji
     .command('remove <emojiIds...>')

@@ -1,10 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { redisService } from './index';
-import { STEER_QUEUE_MAX_ENTRIES, SteerQueueWriteUnknownError } from './steerQueue';
+import {
+  STEER_QUEUE_MAX_ENTRIES,
+  SteerQueueUnavailableError,
+  SteerQueueWriteUnknownError,
+} from './steerQueue';
 
-const getRedisServiceClient = vi.hoisted(() => vi.fn());
-vi.mock('./client', () => ({ getRedisServiceClient }));
+const { getPatientRedisServiceClient, getRedisServiceClient, getRedisServiceReadClient } =
+  vi.hoisted(() => ({
+    getPatientRedisServiceClient: vi.fn(),
+    getRedisServiceClient: vi.fn(),
+    getRedisServiceReadClient: vi.fn(),
+  }));
+vi.mock('./client', () => ({
+  getPatientRedisServiceClient,
+  getRedisServiceClient,
+  getRedisServiceReadClient,
+}));
 
 /**
  * Emulates the queue's Lua scripts over in-memory state — the list, the taken
@@ -104,6 +117,15 @@ const createFakeRedis = () => {
       else batch.items = kept;
       return returned.length;
     }
+    if (script.includes('table.insert(items, item)')) {
+      const [op, now] = args;
+      let items: string[] = [];
+      for (const batch of batchesOf(keys[1]).values()) {
+        if (batch.expiry > Number(now)) continue;
+        items = [...batch.items.filter((item) => !held(item) || takes(item, op)), ...items];
+      }
+      return [...items, ...list.filter((item) => takes(item, op))];
+    }
     if (script.includes('local count = 0')) {
       const [op, now] = args;
       const lapsed = [...batchesOf(keys[1]).values()]
@@ -147,6 +169,12 @@ describe('redisService.steerQueue', () => {
     redis = createFakeRedis();
     getRedisServiceClient.mockReset();
     getRedisServiceClient.mockImplementation(async () => redis.client);
+    // One Redis behind all three clients; a test that takes the shared one away takes
+    // Redis away, unless it sets the others apart (an open circuit).
+    getRedisServiceReadClient.mockReset();
+    getRedisServiceReadClient.mockImplementation((s: string) => getRedisServiceClient(s));
+    getPatientRedisServiceClient.mockReset();
+    getPatientRedisServiceClient.mockImplementation((s: string) => getRedisServiceClient(s));
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -164,6 +192,34 @@ describe('redisService.steerQueue', () => {
       'follow_ups:v1:u2:tpc-1:main',
     ]);
     expect(redis.ttls.get('follow_ups:v1:u1:tpc-1:main')).toBe(24 * 60 * 60);
+  });
+
+  it('peeks at what a run would take, in order, leaving it queued and another run’s alone', async () => {
+    await q.append(scope, entry('a'), 'op-1');
+    await q.append(scope, entry('b'), 'op-2');
+    await q.append(scope, entry('c'), 'op-1');
+
+    await expect(q.peek(scope, 'op-1')).resolves.toEqual([entry('a'), entry('c')]);
+    await expect(q.peek(scope, 'op-2')).resolves.toEqual([entry('b')]);
+    expect(await ids()).toEqual(['a', 'b', 'c']);
+  });
+
+  it('peeks at a lapsed batch first, as the drain will return it to the head', async () => {
+    vi.useFakeTimers({ now: 0 });
+    await q.append(scope, entry('steer'), 'op-1');
+    await q.drain(scope, 'op-1', [], 'd1');
+    await q.append(scope, entry('later'), 'op-1');
+
+    // Still leased: on its way into the run, so not the next one to take.
+    await expect(q.peek(scope, 'op-1')).resolves.toEqual([entry('later')]);
+
+    vi.setSystemTime(10 * 60 * 1000);
+    await expect(q.peek(scope, 'op-1')).resolves.toEqual([entry('steer'), entry('later')]);
+    // As the drain then takes them.
+    await expect(q.drain(scope, 'op-1', [], 'd2')).resolves.toEqual([
+      entry('steer'),
+      entry('later'),
+    ]);
   });
 
   it('drains what was queued behind the finishing run into a batch, once, in order', async () => {
@@ -253,6 +309,37 @@ describe('redisService.steerQueue', () => {
 
     await expect(q.snapshot(scope)).rejects.toThrow('unavailable');
     await expect(q.entryState(scope, 'a')).resolves.toBeUndefined();
+  });
+
+  it('with the circuit open, degrades the reads that may and reads the rest through it', async () => {
+    await q.append(scope, entry('a'), 'op-1');
+    const [taken] = await q.drain(scope, 'op-1', [], 'd1');
+    await q.append(scope, entry('b'), 'op-1');
+    // The circuit is open: the shared client and the degrading reads get none; Redis is up.
+    getRedisServiceClient.mockResolvedValue(null);
+    getRedisServiceReadClient.mockResolvedValue(null);
+    getPatientRedisServiceClient.mockImplementation(async () => redis.client);
+
+    // A safe answer without Redis: nothing waits, nothing to take.
+    await expect(q.list(scope)).resolves.toEqual([]);
+    await expect(q.peek(scope, 'op-1')).resolves.toEqual([]);
+    await expect(q.length(scope, 'op-1')).resolves.toBe(0);
+    await expect(q.isSealed('op-1')).resolves.toBeUndefined();
+    // "Empty" would be wrong here: the client would drop what it shows as queued, a
+    // retried append could not tell stored from not, a run end would hand nothing back.
+    await expect(q.snapshot(scope)).resolves.toEqual({
+      delivering: [taken],
+      waiting: [expect.objectContaining({ id: 'b' })],
+    });
+    await expect(q.entryState(scope, 'a')).resolves.toBe('delivering');
+    await expect(q.entryState(scope, 'b')).resolves.toBe('queued');
+    await expect(q.boundOperations(scope)).resolves.toEqual({ operationIds: ['op-1'], total: 2 });
+    // Writes stay behind the circuit, a removal included.
+    await expect(q.entryState(scope, 'b', { remove: true })).resolves.toBeUndefined();
+    await expect(q.drain(scope, 'op-1', [], 'd2')).rejects.toBeInstanceOf(
+      SteerQueueUnavailableError,
+    );
+    expect(await q.snapshot(scope)).toMatchObject({ waiting: [{ id: 'b' }] });
   });
 
   it('withdraws only a waiting entry, and says where any other one is', async () => {
@@ -416,6 +503,22 @@ describe('redisService.steerQueue', () => {
     await expect(q.drain(scope, 'op-1', [], 'd1')).rejects.toThrow('Redis is unavailable');
     await expect(q.settle(scope, 'd1')).rejects.toThrow('Redis is unavailable');
     await expect(q.boundOperations(scope)).rejects.toThrow('Redis is unavailable');
+  });
+
+  it('tells a call that sent no command apart from a failed command', async () => {
+    getRedisServiceClient.mockResolvedValue(null);
+
+    await expect(q.listHeteroDeliveries('op-1')).rejects.toBeInstanceOf(SteerQueueUnavailableError);
+    await expect(q.drain(scope, 'op-1', [], 'd1')).rejects.toBeInstanceOf(
+      SteerQueueUnavailableError,
+    );
+    await expect(q.boundOperations(scope)).rejects.toBeInstanceOf(SteerQueueUnavailableError);
+
+    getRedisServiceClient.mockImplementation(async () => redis.client);
+    redis.client.eval.mockRejectedValueOnce(new Error('Command timed out'));
+    const sent = q.drain(scope, 'op-1', [], 'd1');
+    await expect(sent).rejects.toThrow('Command timed out');
+    await expect(sent).rejects.not.toBeInstanceOf(SteerQueueUnavailableError);
   });
 
   it('takes back an append that committed before its command failed, then falls back', async () => {

@@ -7,6 +7,8 @@ import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { log } from '../../utils/logger';
+import type * as fit from './fit';
+import { loadSharp, SHARP_INSTALL_HINT } from './fit';
 import { fstikNameStem, parseFstikSetName } from './fstik';
 import { registerEmojiCommand } from './index';
 import { parseStickerSpec } from './make';
@@ -20,8 +22,10 @@ const { client, upload } = vi.hoisted(() => ({
       'emoji.favorites': { query: vi.fn() },
       'emoji.packs': { query: vi.fn() },
       'emoji.remove': { mutate: vi.fn() },
+      'emoji.renamePack': { mutate: vi.fn() },
       'emoji.resolve': { query: vi.fn() },
       'emoji.save': { mutate: vi.fn() },
+      'emoji.update': { mutate: vi.fn() },
     },
     generation: { getGenerationStatus: { query: vi.fn() } },
     generationTopic: { createTopic: { mutate: vi.fn() } },
@@ -30,6 +34,10 @@ const { client, upload } = vi.hoisted(() => ({
   upload: vi.fn(),
 }));
 
+vi.mock('./fit', async (importOriginal) => {
+  const actual = await importOriginal<typeof fit>();
+  return { ...actual, loadSharp: vi.fn(actual.loadSharp) };
+});
 vi.mock('../../api/client', () => ({ getTrpcClient: vi.fn(async () => client) }));
 vi.mock('../../utils/uploadLocalFile', () => ({
   uploadFileBuffer: upload,
@@ -55,6 +63,8 @@ describe('lh emoji', () => {
 
   beforeEach(async () => {
     vi.resetAllMocks();
+    const actualFit = await vi.importActual<typeof fit>('./fit');
+    vi.mocked(loadSharp).mockImplementation(actualFit.loadSharp);
     const { getTrpcClient } = await import('../../api/client');
     vi.mocked(getTrpcClient).mockResolvedValue(client as never);
     dir = await mkdtemp(path.join(os.tmpdir(), 'lh-emoji-'));
@@ -119,13 +129,42 @@ describe('lh emoji', () => {
 
   it('refuses a file the server would refuse, without uploading it', async () => {
     const text = path.join(dir, 'notes.txt');
-    const large = path.join(dir, 'large.png');
+    const huge = path.join(dir, 'huge.png');
     await writeFile(text, 'hello');
-    await writeFile(large, Buffer.concat([PNG, Buffer.alloc(2 * 1024 * 1024)]));
-    await run('add', text, large);
+    await writeFile(huge, Buffer.concat([PNG, Buffer.alloc(21 * 1024 * 1024)]));
+    await run('add', text, huge);
 
     expect(upload).not.toHaveBeenCalled();
     expect(errors).toHaveBeenCalledTimes(2);
+    expect(exit).toHaveBeenCalledWith(1);
+  });
+
+  it('uploads a large image made small', async () => {
+    const sharp = (await import('sharp')).default;
+    const file = path.join(dir, 'big.png');
+    await writeFile(
+      file,
+      await sharp({ create: { background: '#0a0', channels: 3, height: 1600, width: 1200 } })
+        .png()
+        .toBuffer(),
+    );
+    await run('add', file);
+
+    const [, image] = upload.mock.calls[0];
+    expect(image).toMatchObject({ fileName: 'big.jpg', fileType: 'image/jpeg' });
+    expect((await sharp(image.buffer).metadata()).height).toBe(480);
+  });
+
+  it('adds and draws nothing without sharp, saying how to install it', async () => {
+    vi.mocked(loadSharp).mockResolvedValue(undefined);
+    const file = path.join(dir, 'doge.png');
+    await writeFile(file, PNG);
+    await run('add', file);
+    await run('make', 'a cat');
+
+    expect(upload).not.toHaveBeenCalled();
+    expect(client.generationTopic.createTopic.mutate).not.toHaveBeenCalled();
+    expect(errors).toHaveBeenCalledWith(SHARP_INSTALL_HINT);
     expect(exit).toHaveBeenCalledWith(1);
   });
 
@@ -166,7 +205,10 @@ describe('lh emoji', () => {
 
     expect(client.channel['emoji.createPack'].mutate).toHaveBeenCalledWith({ title: '是土豆' });
     // Uploads run side by side, so only which files went up is fixed, not in what order.
-    expect(upload.mock.calls.map(([, image]) => image.fileName).sort()).toEqual(['01.webp', '02.png']);
+    expect(upload.mock.calls.map(([, image]) => image.fileName).sort()).toEqual([
+      '01.webp',
+      '02.png',
+    ]);
     expect(client.channel['emoji.create'].mutate.mock.calls.map(([input]) => input)).toEqual([
       {
         boundEmojis: ['🫡'],
@@ -271,7 +313,9 @@ describe('lh emoji', () => {
 
     const outcomes = JSON.parse(output.mock.calls[0][0]);
     expect(outcomes).toHaveLength(121);
-    expect(outcomes.slice(0, 120).every((item: { error?: string }) => item.error === 'fetch failed')).toBe(true);
+    expect(
+      outcomes.slice(0, 120).every((item: { error?: string }) => item.error === 'fetch failed'),
+    ).toBe(true);
     expect(outcomes[120]).toMatchObject({ name: 'last', source: files[120] });
     expect(exit).toHaveBeenCalledWith(1);
   });
@@ -294,9 +338,9 @@ describe('lh emoji', () => {
 
     await run('add', ...files);
 
-    expect(
-      client.channel['emoji.create'].mutate.mock.calls.map(([input]) => input.fileId),
-    ).toEqual(['file_a.png', 'file_b.png']);
+    expect(client.channel['emoji.create'].mutate.mock.calls.map(([input]) => input.fileId)).toEqual(
+      ['file_a.png', 'file_b.png'],
+    );
     expect(exit).not.toHaveBeenCalled();
   });
 
@@ -524,6 +568,45 @@ describe('lh emoji', () => {
       { error: 'moderated', source: 'sleeping' },
     ]);
     expect(exit).toHaveBeenCalledWith(1);
+  });
+
+  it('renames an emoji by its id, with new keywords when given', async () => {
+    client.channel['emoji.update'].mutate.mockResolvedValue({
+      data: { id: 'emj_aaaaaaaaaaaa', keywords: ['收到', '敬礼'], name: '收到' },
+    });
+
+    await run('rename', 'emj_aaaaaaaaaaaa', '收到', '--keywords', '收到，敬礼');
+
+    expect(client.channel['emoji.update'].mutate).toHaveBeenCalledWith({
+      emojiId: 'emj_aaaaaaaaaaaa',
+      keywords: ['收到', '敬礼'],
+      name: '收到',
+    });
+    expect(output.mock.calls.flat().join('\n')).toContain('<:收到:emj_aaaaaaaaaaaa> 收到/敬礼');
+  });
+
+  it('renames a pack you made by its title, and refuses one you only added', async () => {
+    client.channel['emoji.packs'].query.mockResolvedValue({
+      data: [
+        { emojis: [], id: 'epk_added', owned: false, title: 'Cats' },
+        { emojis: [], id: 'epk_mine', owned: true, title: '表情图' },
+      ],
+    });
+    client.channel['emoji.renamePack'].mutate.mockResolvedValue({
+      data: { emojis: [], id: 'epk_mine', owned: true, title: 'LobeHub' },
+    });
+
+    await run('rename', '表情图', 'LobeHub');
+    expect(client.channel['emoji.renamePack'].mutate).toHaveBeenCalledWith({
+      packId: 'epk_mine',
+      title: 'LobeHub',
+    });
+    expect(output.mock.calls.flat().join('\n')).toContain('Renamed pack "表情图" to "LobeHub"');
+
+    await run('rename', 'Cats', 'Dogs');
+    expect(errors).toHaveBeenCalledWith('You made no pack named "Cats"');
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(client.channel['emoji.renamePack'].mutate).toHaveBeenCalledTimes(1);
   });
 
   it('draws nothing when the server cannot save emojis', async () => {
