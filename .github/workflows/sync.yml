@@ -3,7 +3,6 @@ name: Upstream Sync
 permissions:
   contents: write
   issues: write
-  actions: write
 
 on:
   schedule:
@@ -147,28 +146,3 @@ jobs:
       - name: Push merged canary
         if: steps.merge.outputs.changed == 'true'
         run: git push origin canary
-
-      # A push made with a token does not raise the `push` event that
-      # fork-canary-ghcr.yml listens for, so the build is dispatched explicitly.
-      # Skip it when the merge touched nothing the image depends on.
-      - name: Dispatch image build when code changed
-        if: steps.merge.outputs.changed == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
-          BASE_SHA: ${{ steps.pre.outputs.sha }}
-        run: |
-          set -euo pipefail
-          changed="$(gh api \
-            "repos/${GITHUB_REPOSITORY}/compare/${BASE_SHA}...canary" \
-            --jq '.files[].filename' 2>/dev/null || true)"
-          if [ -z "$changed" ]; then
-            echo "Could not list changed files; dispatching to be safe."
-            gh workflow run fork-canary-ghcr.yml --repo "$GITHUB_REPOSITORY" --ref canary
-            exit 0
-          fi
-          if printf '%s\n' "$changed" | grep -qvE '^(\.github/|.*\.md$)'; then
-            echo "Non-doc/non-workflow changes detected; dispatching image build."
-            gh workflow run fork-canary-ghcr.yml --repo "$GITHUB_REPOSITORY" --ref canary
-          else
-            echo "Only workflow/doc changes; skipping image build."
-          fi
