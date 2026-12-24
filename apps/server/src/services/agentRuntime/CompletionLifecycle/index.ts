@@ -1,7 +1,6 @@
 import { RequestTrigger } from '@lobechat/types';
 import debug from 'debug';
 
-import { releaseAgentRunSlot } from '@/business/server/agent-run/runConcurrency';
 import { settleAgentRunFee } from '@/business/server/agent-run/runFee';
 import { startAgentRunMeter } from '@/business/server/agent-run/runMeter';
 import { AgentOperationModel } from '@/database/models/agentOperation';
@@ -9,6 +8,7 @@ import { MessageModel } from '@/database/models/message';
 import { VerifyRunModel } from '@/database/models/verifyRun';
 import type { LobeChatDatabase } from '@/database/type';
 import { formatErrorForState } from '@/server/modules/AgentRuntime/formatErrorForState';
+import { releaseAgentRunSlot } from '@/server/services/agentRuntime/runSlots';
 import { recordShareRunResult } from '@/server/services/aiAgent/shareGate/runMetrics';
 import {
   instantiateVerifyPlanOnStart,
@@ -36,7 +36,7 @@ import { scheduleOperationClassification } from './operationAnalysis';
 import { type CompletionTransition, persistCompletion, settleRunThread } from './persistence';
 import { recallUserOnCompletion } from './recall';
 import { type OperationStartParams, reportRunMeterEnd, toRunMeterStart } from './runMeter';
-import { emitSignalEvents, isAgentShareRun } from './signals';
+import { emitSignalEvents, isAgentShareRun, isVisitorRun } from './signals';
 import type {
   CompleteOperationOptions,
   CompletionLifecycleDeps,
@@ -53,7 +53,7 @@ export {
   findLastAssistantMessage,
   normalizeCompletionMessages,
 } from './messageContent';
-export { isAgentShareRun } from './signals';
+export { isAgentShareRun, isVisitorRun } from './signals';
 export type {
   CompleteOperationOptions,
   OperationCompletionInput,
@@ -519,7 +519,10 @@ export class CompletionLifecycle {
       // The run tree no longer works, so its concurrency slot frees now rather
       // than when the lease lapses. A run parked on a human decision frees it
       // too; its continuation takes a slot of its own.
-      await releaseAgentRunSlot(runOrigin.userId || this.userId, operationId);
+      await releaseAgentRunSlot(
+        { userId: runOrigin.userId || this.userId, workspaceId: this.workspaceId },
+        operationId,
+      );
 
       // Charge or give back the per-run fee the run held at admission. A run
       // parked on a human decision settles here too: its continuation is part
@@ -588,7 +591,7 @@ export class CompletionLifecycle {
         isSuccessLikeCompletionReason(reason) &&
         runOrigin.lineage?.isSubAgent !== true &&
         runOrigin.lineage?.orchestrationRole !== 'member' &&
-        !isAgentShareRun(state)
+        !isVisitorRun(state)
       ) {
         void this.recallUserOnCompletion(operationId, event, runOrigin).catch((error) =>
           log('[%s] Completion notification failed (non-fatal): %O', operationId, error),
@@ -604,7 +607,7 @@ export class CompletionLifecycle {
         runOrigin.lineage?.isSubAgent !== true &&
         runOrigin.lineage?.orchestrationRole !== 'member' &&
         !runOrigin.signal &&
-        !isAgentShareRun(state)
+        !isVisitorRun(state)
       ) {
         const onTopicRunSettled = this.onTopicRunSettled;
         after(() => onTopicRunSettled({ operationId, topicId: settledTopicId }));
@@ -618,7 +621,7 @@ export class CompletionLifecycle {
         runOrigin.lineage?.isSubAgent !== true &&
         runOrigin.lineage?.orchestrationRole !== 'member' &&
         !runOrigin.signal &&
-        !isAgentShareRun(state)
+        !isVisitorRun(state)
       ) {
         scheduleOperationClassification({
           agentId: runOrigin.agentId || undefined,

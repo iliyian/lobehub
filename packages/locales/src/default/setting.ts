@@ -2207,7 +2207,7 @@ export default {
     'Hello, I am your custom agent. You can start chatting with me right away, or go to Agent settings to complete my information.',
   'settingOpening.openingMessage.title': 'Opening message',
   'settingOpening.openingQuestions.desc':
-    'Guiding questions displayed at the beginning of the conversation',
+    'Guiding questions displayed at the beginning of the conversation. Put [[ ]] around a part users should fill in, for example: Review the code in [[repository URL]]',
   'settingOpening.openingQuestions.empty':
     'Add opening questions to help users start the conversation quickly',
   'settingOpening.openingQuestions.placeholder': 'Please enter a question',
@@ -2548,6 +2548,7 @@ When I am ___, I need ___
   'storageOverage.payOnce.subscribeTitle': 'Switch to a monthly or yearly plan',
   'storageOverage.quota.action': 'Get more storage',
   'storageOverage.quota.askOwner': 'Ask a workspace owner to get more storage.',
+  'storageOverage.quota.fileBilled': '{{size}} over the included storage, billed as pay-as-you-go.',
   'storageOverage.quota.fileFull':
     'File storage is full. New uploads will fail until you free up space or get more storage.',
   'storageOverage.quota.fileNearlyFull':
@@ -3376,6 +3377,8 @@ When I am ___, I need ___
   'workspace.billingPage.unifiedPlans.confirm.addSeats_other':
     'Add {{count}} extra seats now. You pay a prorated amount for the rest of this billing period.',
   'workspace.billingPage.unifiedPlans.confirm.cancel': 'Cancel',
+  'workspace.billingPage.unifiedPlans.confirm.cancelsPending':
+    'Confirming cancels the change already scheduled.',
   'workspace.billingPage.unifiedPlans.confirm.downgrade':
     'Switch to {{plan}} at the end of this billing period. Until then the current plan stays active.',
   'workspace.billingPage.unifiedPlans.confirm.dueNow': 'Due now',
@@ -3409,6 +3412,8 @@ When I am ___, I need ___
   'workspace.billingPage.unifiedPlans.legacy.renewsNoTarget':
     'It keeps its current price until it renews on {{date}}.',
   'workspace.billingPage.unifiedPlans.legacy.title': 'Current plan: Workspace {{plan}} (legacy)',
+  'workspace.billingPage.unifiedPlans.pending.upgradeNote':
+    'You can still upgrade at any time and pay only the difference for the rest of this period. That cancels the scheduled change.',
   'workspace.billingPage.unifiedPlans.seats.addHint_one':
     'Adds {{count}} seat now, with a prorated charge for this billing period.',
   'workspace.billingPage.unifiedPlans.seats.addHint_other':
@@ -4965,6 +4970,9 @@ When I am ___, I need ___
     'Generate and live-preview interactive UI components, data visualizations, charts, SVG graphics, and web applications. Create rich visual content that users can interact with directly.',
   'tools.builtins.lobe-artifacts.title': 'Artifacts',
   'tools.builtins.lobe-canvas.title': 'Canvas',
+  'tools.builtins.builtin-artboard.description':
+    'Lay out designs, options and reports as pages on a board you can comment on and choose from',
+  'tools.builtins.builtin-artboard.title': 'Artboard',
   'tools.builtins.builtin-calculator.title': 'Calculator',
   'tools.builtins.builtin-calculator.description':
     'Perform mathematical calculations, solve equations, and work with symbolic expressions',
@@ -4998,15 +5006,15 @@ When I am ___, I need ___
   'tools.builtins.lobe-a2ui.title': 'Cards',
   'tools.builtins.lobe-a2ui.description':
     'Answer with visual cards: reports, comparisons, schedules, charts, tables and forms',
-  'tools.builtins.lobe-work.title': 'Works',
-  'tools.builtins.lobe-work.description':
+  'tools.builtins.builtin-work.title': 'Works',
+  'tools.builtins.builtin-work.description':
     'Show what you produced as a Work card under your reply, such as an image collection or a published link',
   'tools.builtins.builtin-webhook.title': 'Webhooks',
   'tools.builtins.builtin-webhook.description':
     'Manage the custom webhooks of this agent: create a URL other systems call to run it, then test, pause or delete it',
-  'tools.builtins.lobe-agent-builder.description':
+  'tools.builtins.builtin-agent-builder.description':
     'Configure agent metadata, model settings, plugins, and the system prompt',
-  'tools.builtins.lobe-agent-builder.title': 'Agent builder',
+  'tools.builtins.builtin-agent-builder.title': 'Agent builder',
   'tools.builtins.lobe-agent-documents.description':
     'Manage agent-scoped documents (list, create, read, edit, remove, rename) and load rules. Not for your uploaded files — see knowledge base for those.',
   'tools.builtins.lobe-agent-documents.title': 'Documents',
@@ -5021,33 +5029,33 @@ When I am ___, I need ___
   'tools.builtins.lobe-creds.description':
     'Manage user credentials for authentication, environment variable injection, and API verification — handle API keys, OAuth tokens, and secrets for third-party integrations.',
   'tools.builtins.lobe-creds.title': 'Credentials',
-  'tools.builtins.lobe-group-agent-builder.description':
+  'tools.builtins.builtin-group-agent-builder.description':
     'Configure group metadata, members, and shared content for multi-agent groups',
-  'tools.builtins.lobe-group-agent-builder.title': 'Group agent builder',
-  'tools.builtins.lobe-group-management.description':
+  'tools.builtins.builtin-group-agent-builder.title': 'Group agent builder',
+  'tools.builtins.builtin-group-management.description':
     'Orchestrate and manage multi-agent group conversations',
-  'tools.builtins.lobe-group-management.title': 'Group management',
-  'tools.builtins.lobe-knowledge-base.description':
+  'tools.builtins.builtin-group-management.title': 'Group management',
+  'tools.builtins.builtin-knowledge-base.description':
     'Find, browse, and read your uploaded files, and search organized knowledge bases via semantic vector search',
-  'tools.builtins.lobe-knowledge-base.title': 'Knowledge base',
+  'tools.builtins.builtin-knowledge-base.title': 'Knowledge base',
   'tools.builtins.lobe-message.description':
     'Send, read, edit, and manage messages across multiple messaging platforms with a unified interface',
   'tools.builtins.lobe-message.readme':
     'Cross-platform messaging tool supporting Discord, Telegram, Slack, Google Chat, and IRC. Provides unified APIs for message operations, reactions, pins, threads, channel management, and platform-specific features like polls.',
   'tools.builtins.lobe-message.title': 'Message',
-  'tools.builtins.lobe-page-agent.description':
+  'tools.builtins.builtin-page-agent.description':
     'Create, read, update, and delete nodes in XML-structured documents',
-  'tools.builtins.lobe-page-agent.readme':
+  'tools.builtins.builtin-page-agent.readme':
     'Create and edit structured documents with precise node-level control. Initialize from Markdown, perform batch insert/modify/remove operations, and find-and-replace text across documents.',
-  'tools.builtins.lobe-page-agent.title': 'Document',
+  'tools.builtins.builtin-page-agent.title': 'Document',
   'tools.builtins.lobe-remote-device.description':
     'Discover and manage remote desktop device connections',
   'tools.builtins.lobe-remote-device.readme':
     'Manage connections to your desktop devices. List online devices, activate a device for remote operations, and check connection status.',
   'tools.builtins.lobe-remote-device.title': 'Remote device',
-  'tools.builtins.lobe-skill-store.description':
+  'tools.builtins.builtin-skill-store.description':
     'Browse and install agent skills from the LobeHub marketplace. Use this when you need extended capabilities or want to install a specific skill.',
-  'tools.builtins.lobe-skill-store.title': 'Skill store',
+  'tools.builtins.builtin-skill-store.title': 'Skill store',
   'tools.builtins.builtin-skills.description':
     "Activate and use reusable skill packages, and write this agent's own skills",
   'tools.builtins.builtin-skills.title': 'Skills',
