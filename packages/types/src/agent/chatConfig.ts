@@ -156,6 +156,13 @@ export interface LobeAgentChatConfig extends AgentMemoryChatConfig, AgentSelfIte
   skillActivateMode?: 'auto' | 'manual';
 
   /**
+   * How the agent talks: its tone, wording and catchphrases ("dry humour, short sentences").
+   * Read by its replies and by the acknowledgement that opens one, which never sees the system
+   * role. Says nothing about what the agent does. Empty or unset adds nothing.
+   */
+  speakingStyle?: string;
+
+  /**
    * Output text verbosity control
    */
   textVerbosity?: 'low' | 'medium' | 'high';
@@ -203,6 +210,9 @@ export interface LobeAgentChatConfig extends AgentMemoryChatConfig, AgentSelfIte
 
 /** Longest `workingStatusText` an agent may set; it shares one line with the agent's name. */
 export const WORKING_STATUS_TEXT_MAX_LENGTH = 20;
+
+/** Longest `speakingStyle` an agent may set; every reply and every opening line carries it. */
+export const SPEAKING_STYLE_MAX_LENGTH = 500;
 
 /**
  * Zod schema for RuntimeEnvConfig
@@ -266,6 +276,7 @@ export const AgentChatConfigSchema = z
       .optional(),
     searchMode: z.enum(['off', 'on', 'auto']).optional(),
     skillActivateMode: z.enum(['auto', 'manual']).optional(),
+    speakingStyle: z.string().max(SPEAKING_STYLE_MAX_LENGTH).optional(),
     textVerbosity: z.enum(['low', 'medium', 'high']).optional(),
     thinking: z.enum(['disabled', 'auto', 'enabled']).optional(),
     thinkingBudget: z.number().optional(),
