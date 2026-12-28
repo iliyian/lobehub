@@ -8,7 +8,7 @@ import {
 import type { SystemAgentItem, UserSystemAgentConfig } from '@lobechat/types';
 import { AgentRuntimeErrorType, RequestTrigger } from '@lobechat/types';
 import debug from 'debug';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 
 import { hasBudgetForModelCall } from '@/business/server/modelBudget';
 import { analyzeTopic, isTopicAnalysisEnabled } from '@/business/server/topicAnalysis';
@@ -24,9 +24,11 @@ import { messages, topics } from '@/database/schemas';
 import type { LobeChatDatabase } from '@/database/type';
 import { notTrashed } from '@/database/utils/softDelete';
 import { AiGenerationService } from '@/server/services/aiGeneration';
+import { redisService } from '@/server/services/redis';
 import { resolveSystemAgentModelConfig } from '@/server/services/systemAgent/modelConfig';
 
 import { classifyTopicSummaryFailure, isBudgetRefusal, type TopicSummaryFailure } from './failure';
+import { callWithinTimeLimit, createDeadline } from './timeLimit';
 
 const log = debug('lobe-server:service:topic-auto-summary');
 
@@ -41,10 +43,12 @@ export interface TopicAutoSummaryResult {
   reason?:
     | SkipReason
     | 'deferred'
+    | 'inflight'
     | 'insufficient-budget'
     | 'invalid-output'
     | 'no-executor'
-    | 'provider-rejected';
+    | 'provider-rejected'
+    | 'up-to-date';
   summarized: boolean;
 }
 
@@ -57,6 +61,8 @@ interface TopicContext {
   config: Partial<SystemAgentItem> | undefined;
   historySummary: string | null;
   latest: { id: string; updatedAt: string };
+  /** `updatedAt` of the message the stored summary, or settled failure, already covers. */
+  summarizedUpTo: string | null;
   transcript: string;
 }
 
@@ -116,13 +122,43 @@ export class TopicAutoSummaryService {
     });
   };
 
+  /**
+   * Summarize the topic unless another run is doing so right now. The lease comes before the topic is
+   * read, so a run that gets it next already sees the summary the previous one saved.
+   */
   summarize = async (
     topicId: string,
     options: { force?: boolean } = {},
   ): Promise<TopicAutoSummaryResult> => {
+    const lease = await redisService.topicSummaryLease.acquire(topicId);
+    if (!lease) {
+      const line = JSON.stringify({
+        event: 'topic_auto_summary.inflight_skipped',
+        topicId,
+        userId: this.userId,
+        workspaceId: this.workspaceId,
+      });
+      console.info(`[topic-auto-summary] ${line}`);
+      return { reason: 'inflight', summarized: false };
+    }
+    try {
+      return await this.generateAndSave(topicId, options);
+    } finally {
+      await lease.release();
+    }
+  };
+
+  private generateAndSave = async (
+    topicId: string,
+    options: { force?: boolean },
+  ): Promise<TopicAutoSummaryResult> => {
     const loaded = await this.loadContext(topicId, options.force);
     if ('reason' in loaded) return { reason: loaded.reason, summarized: false };
-    const { config, historySummary, latest, transcript } = loaded.context;
+    const { config, historySummary, latest, summarizedUpTo, transcript } = loaded.context;
+    // A user's queue runs two topics at a time, so a large batch can outlast the hour and be queued
+    // again by the next dispatch. Without this the second job would pay for the same summary.
+    if (!options.force && summarizedUpTo === latest.updatedAt)
+      return { reason: 'up-to-date', summarized: false };
 
     const { model, provider } = await this.resolveModel(config);
     const failureContext = this.failureContext('summarize', topicId, model, provider);
@@ -146,24 +182,30 @@ export class TopicAutoSummaryService {
     }
 
     const ai = new AiGenerationService(this.db, this.userId, this.workspaceId);
+    const deadline = createDeadline();
     let output: { description?: string; summary?: string };
     try {
-      output = (await ai.generateObject(
-        {
-          messages: prompt,
-          model,
-          provider,
-          schema: TOPIC_AUTO_SUMMARY_JSON_SCHEMA,
-        },
-        {
-          metadata: { trigger: RequestTrigger.TopicSummary },
-          tracing: {
-            promptVersion: TOPIC_AUTO_SUMMARY_PROMPT_VERSION,
-            scenario: TRACING_SCENARIOS.TopicAutoSummary,
-            schemaName: TOPIC_AUTO_SUMMARY_JSON_SCHEMA.name,
-            topicId,
-          } satisfies TracingOptions,
-        },
+      output = (await callWithinTimeLimit(
+        (signal) =>
+          ai.generateObject(
+            {
+              messages: prompt,
+              model,
+              provider,
+              schema: TOPIC_AUTO_SUMMARY_JSON_SCHEMA,
+            },
+            {
+              metadata: { trigger: RequestTrigger.TopicSummary },
+              signal,
+              tracing: {
+                promptVersion: TOPIC_AUTO_SUMMARY_PROMPT_VERSION,
+                scenario: TRACING_SCENARIOS.TopicAutoSummary,
+                schemaName: TOPIC_AUTO_SUMMARY_JSON_SCHEMA.name,
+                topicId,
+              } satisfies TracingOptions,
+            },
+          ),
+        deadline,
       )) as { description?: string; summary?: string };
     } catch (error) {
       // A device-only model (Ollama, LM Studio) runs in the user's open tab,
@@ -174,7 +216,7 @@ export class TopicAutoSummaryService {
         log('skip topic %s: %s has no executor outside a browser tab', topicId, provider);
         return { reason: 'no-executor', summarized: false };
       }
-      const failure = classifyTopicSummaryFailure(error);
+      const failure = classifyTopicSummaryFailure(error, deadline);
       logFailure(failureContext, failure);
       // The budget ran out between the check above and the call.
       if (isBudgetRefusal(error)) return { reason: 'insufficient-budget', summarized: false };
@@ -203,6 +245,7 @@ export class TopicAutoSummaryService {
 
     const updated = await new TopicSummaryModel(this.db).updateSummaryIfCurrent({
       description,
+      force: options.force,
       lastMessageId: latest.id,
       lastMessageUpdatedAt: latest.updatedAt,
       summary,
@@ -211,7 +254,7 @@ export class TopicAutoSummaryService {
 
     if (updated) return { summarized: true };
     // The call is paid for but its result is dropped, so say so: a topic that shows up here run after
-    // run points at a broken fence, not at a busy conversation.
+    // run points at a broken fence, not at a busy conversation or at a run that saved first.
     this.logStale('summarize', topicId, latest);
     return { reason: 'stale', summarized: false };
   };
@@ -232,21 +275,27 @@ export class TopicAutoSummaryService {
     const { config, historySummary, latest, transcript } = loaded.context;
 
     const { model, provider } = await this.resolveModel(config);
+    const deadline = createDeadline();
     let result: Awaited<ReturnType<typeof analyzeTopic>>;
     try {
-      result = await analyzeTopic({
-        db: this.db,
-        model,
-        provider,
-        summary: historySummary?.slice(-MAX_PREVIOUS_SUMMARY_CHARS) || undefined,
-        topicId,
-        transcript,
-        userId: this.userId,
-        workspaceId: this.workspaceId,
-      });
+      result = await callWithinTimeLimit(
+        (signal) =>
+          analyzeTopic({
+            db: this.db,
+            model,
+            provider,
+            signal,
+            summary: historySummary?.slice(-MAX_PREVIOUS_SUMMARY_CHARS) || undefined,
+            topicId,
+            transcript,
+            userId: this.userId,
+            workspaceId: this.workspaceId,
+          }),
+        deadline,
+      );
     } catch (error) {
       if (isClientOnlyModelError(error)) return { analyzed: false, reason: 'no-executor' };
-      const failure = classifyTopicSummaryFailure(error);
+      const failure = classifyTopicSummaryFailure(error, deadline);
       logFailure(this.failureContext('analyze', topicId, model, provider), failure);
       if (failure.retryable) return { analyzed: false, reason: 'deferred' };
       // The summary step already moved the watermark, so a settled analysis
@@ -339,7 +388,13 @@ export class TopicAutoSummaryService {
       ? eq(topics.workspaceId, this.workspaceId)
       : eq(topics.userId, this.userId);
     const [topic] = await this.db
-      .select({ historySummary: topics.historySummary, senderId: topics.senderId })
+      .select({
+        historySummary: topics.historySummary,
+        senderId: topics.senderId,
+        summarizedUpTo: sql<
+          string | null
+        >`${topics.metadata}->'autoSummary'->>'lastMessageUpdatedAt'`,
+      })
       .from(topics)
       .where(and(eq(topics.id, topicId), topicOwnership, notTrashed(topics.isDeleted)))
       .limit(1);
@@ -386,7 +441,13 @@ export class TopicAutoSummaryService {
       .slice(-MAX_TRANSCRIPT_CHARS);
 
     return {
-      context: { config, historySummary: topic.historySummary ?? null, latest, transcript },
+      context: {
+        config,
+        historySummary: topic.historySummary ?? null,
+        latest,
+        summarizedUpTo: topic.summarizedUpTo,
+        transcript,
+      },
     };
   };
 }

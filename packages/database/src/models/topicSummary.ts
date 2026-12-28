@@ -30,6 +30,7 @@ import { CHANNEL_TOPIC_TRIGGER } from '../utils/topicVisibility';
 
 export interface TopicSummaryCandidateCursor {
   id: string;
+  imported?: boolean;
   /** Database precision, see `TopicSummarySnapshot`. */
   lastMessageUpdatedAt: string;
 }
@@ -44,6 +45,8 @@ export interface ListTopicSummaryCandidatesOptions {
 
 export interface TopicSummaryCandidate {
   id: string;
+  /** Brought in from a local CLI transcript; listed after every other topic. */
+  imported: boolean;
   /** Database precision, see `TopicSummarySnapshot`. */
   lastMessageUpdatedAt: string;
   userId: string;
@@ -99,6 +102,10 @@ const getAutoSummaryWatermark = () =>
     topics.updatedAt,
   );
 
+// Sorts last in the candidate list. Imported messages keep their old dates, so by date alone one
+// import of hundreds would go before everybody's conversations and use up the run.
+const isImportedTopic = sql<boolean>`COALESCE(jsonb_exists(${topics.metadata}, 'importedFrom'), false)`;
+
 const mergeAutoSummaryMetadata = (marker: NonNullable<ChatTopicMetadata['autoSummary']>) =>
   sql`COALESCE(${topics.metadata}, '{}'::jsonb) || ${JSON.stringify({ autoSummary: marker })}::jsonb`;
 
@@ -142,6 +149,15 @@ export const isTopicSnapshotCurrent = (db: LobeChatDatabase, snapshot: TopicSumm
     notExists(newerEligibleMessage(db, snapshot)),
   );
 
+/**
+ * The topic already has a summary of exactly these messages. A settled failure stores the same
+ * watermark, but there a summary that arrives late is worth keeping.
+ */
+const isAlreadySummarized = (snapshot: TopicSummarySnapshot) => {
+  const marker = sql`${topics.metadata}->'autoSummary'`;
+  return sql<boolean>`(COALESCE(${marker}->>'lastMessageId', '') = ${snapshot.lastMessageId} AND COALESCE(${marker}->>'lastMessageUpdatedAt', '') = ${snapshot.lastMessageUpdatedAt} AND COALESCE(${marker}->>'failureReason', '') = '')`;
+};
+
 /** System-scoped queries used only by the authenticated background summary workflow. */
 export class TopicSummaryModel {
   constructor(private readonly db: LobeChatDatabase) {}
@@ -155,16 +171,24 @@ export class TopicSummaryModel {
   }: ListTopicSummaryCandidatesOptions): Promise<TopicSummaryCandidate[]> => {
     const lastMessageUpdatedAt = max(messages.updatedAt).mapWith(messages.updatedAt);
     const cursorAt = cursor && toTimestamptz(cursor.lastMessageUpdatedAt);
+    const cursorImported = cursor?.imported ?? false;
     const cursorCondition = cursor
       ? or(
-          gt(lastMessageUpdatedAt, cursorAt),
-          and(eq(lastMessageUpdatedAt, cursorAt), gt(topics.id, cursor.id)),
+          gt(isImportedTopic, cursorImported),
+          and(
+            eq(isImportedTopic, cursorImported),
+            or(
+              gt(lastMessageUpdatedAt, cursorAt),
+              and(eq(lastMessageUpdatedAt, cursorAt), gt(topics.id, cursor.id)),
+            ),
+          ),
         )
       : undefined;
 
     return this.db
       .select({
         id: topics.id,
+        imported: isImportedTopic,
         lastMessageUpdatedAt: toIso(lastMessageUpdatedAt),
         userId: topics.userId,
         workspaceId: topics.workspaceId,
@@ -198,12 +222,13 @@ export class TopicSummaryModel {
           cursorCondition,
         ),
       )
-      .orderBy(asc(lastMessageUpdatedAt), asc(topics.id))
+      .orderBy(asc(isImportedTopic), asc(lastMessageUpdatedAt), asc(topics.id))
       .limit(limit);
   };
 
+  /** `force` replaces a summary of the same messages; otherwise the first one written stays. */
   updateSummaryIfCurrent = async (
-    input: TopicSummarySnapshot & { description: string; summary: string },
+    input: TopicSummarySnapshot & { description: string; force?: boolean; summary: string },
   ): Promise<boolean> => {
     const marker: NonNullable<ChatTopicMetadata['autoSummary']> = {
       lastMessageId: input.lastMessageId,
@@ -232,6 +257,7 @@ export class TopicSummaryModel {
           // Trashed between candidate selection and commit → leave it alone.
           notTrashed(topics.isDeleted),
           isTopicSnapshotCurrent(this.db, input),
+          input.force ? undefined : not(isAlreadySummarized(input)),
         ),
       )
       .returning({ id: topics.id });

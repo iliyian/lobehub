@@ -366,6 +366,8 @@ export default {
   'agentDocument.backToAgent': 'Back to {{name}}',
   'agentDocument.emptyDescription':
     'Pick a document from the panel on the right, or create a new one to get started.',
+  'agentDocument.emptyDescriptionMobile':
+    'Open the menu at the top left to pick a document, or create a new one to start editing.',
   'agentDocument.emptyTitle': 'No document open',
   'agentDocument.linkCopied': 'Link copied',
   'agentDocument.openAsPage': 'Open as full page',
@@ -503,7 +505,7 @@ export default {
   'clearCurrentMessages': 'Clear current conversation messages',
   'codexLogin.modal.close': 'Done',
   'codexLogin.modal.desc':
-    'Open the OpenAI page, sign in to ChatGPT and enter this code. LobeHub keeps the login encrypted and uses it on every cloud machine you run Codex on. Other workspace members cannot use it.',
+    'Open the OpenAI page, sign in to ChatGPT and enter this code. LobeHub keeps the login encrypted and uses it whenever you run Codex in the cloud sandbox or on a cloud machine. Other workspace members cannot use it.',
   'codexLogin.modal.done': 'Signed in to Codex',
   'codexLogin.modal.doneAs': 'Signed in to Codex as {{account}}',
   'codexLogin.modal.enableHint':
@@ -516,18 +518,21 @@ export default {
   'codexLogin.modal.waiting': 'Waiting for you to sign in…',
   'codexLogin.notice.expired.desc': 'Sign in again to keep running Codex.',
   'codexLogin.notice.expired.title': 'Your Codex login has expired',
-  'codexLogin.notice.signedOut.desc': 'Sign in once to use it on all your cloud machines.',
+  'codexLogin.notice.signedOut.desc':
+    'Sign in once to use it in the cloud sandbox and on all your cloud machines.',
   'codexLogin.notice.signedOut.title': 'Codex is not signed in',
   'codexLogin.notice.updateRequired.desc': 'Update the LobeHub client on it first.',
   'codexLogin.notice.updateRequired.title': 'This cloud machine cannot use your Codex login yet',
   'codexLogin.row.expired': '{{account}} · login expired',
-  'codexLogin.row.signedOut': 'Sign in once to use Codex on all your cloud machines.',
-  'codexLogin.row.title': 'Codex on cloud machines',
+  'codexLogin.row.signedOut':
+    'Sign in once to use Codex in the cloud sandbox and on all your cloud machines.',
+  'codexLogin.row.title': 'Codex in the cloud',
+  'codexLogin.setting.title': 'Cloud login',
   'codexLogin.signIn': 'Sign in to Codex',
   'codexLogin.signInAgain': 'Sign in again',
   'codexLogin.signOut.action': 'Sign out',
   'codexLogin.signOut.desc':
-    'Codex on your cloud machines stops using this account. Runs already in progress may finish.',
+    'Codex in the cloud sandbox and on your cloud machines stops using this account. Runs already in progress may finish.',
   'codexLogin.signOut.failed': "Couldn't sign out. Try again.",
   'codexLogin.signOut.title': 'Sign out of Codex?',
   'compressedHistory': 'Compressed history',
@@ -2406,9 +2411,11 @@ export default {
   'taskCompletion.status.stopped': 'was stopped',
   'taskCompletion.subject.command': 'Background command',
   'taskCompletion.subject.subagent': 'Subagent',
+  'skillViewer.backToFiles': 'Back to files',
   'skillViewer.files': 'Files',
   'skillViewer.foldFiles': 'Hide files',
   'skillViewer.unfoldFiles': 'Show files',
+  'skillViewer.versions': 'Versions',
   'stt.action': 'Voice input',
   'stt.loading': 'Recognizing...',
   'stt.prettifying': 'Polishing...',

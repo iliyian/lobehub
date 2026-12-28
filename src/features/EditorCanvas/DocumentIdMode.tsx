@@ -10,6 +10,7 @@ import NotFound from '@/components/404';
 import AsyncError from '@/components/AsyncError';
 import { ArticleSkeleton } from '@/components/Skeleton';
 import { useSaveDocumentHotkey } from '@/hooks/useHotkeys';
+import { normalizeAsyncError } from '@/libs/swr/normalizeError';
 import { useDocumentStore } from '@/store/document';
 import { editorSelectors } from '@/store/document/slices/editor';
 import { isTrpcErrorCode } from '@/utils/trpcError';
@@ -49,6 +50,7 @@ const DocumentIdMode = memo<DocumentIdModeProps>(
     documentId,
     autoSave = true,
     collab = false,
+    loading = <EditorSkeleton />,
     pendingBody,
     sourceType = 'page',
     suspendSave = false,
@@ -357,17 +359,22 @@ const DocumentIdMode = memo<DocumentIdModeProps>(
       return (
         <>
           {unsavedGuardNode}
-          <EditorSkeleton />
+          {loading}
         </>
       );
     }
 
     if (!editor) return unsavedGuardNode;
 
+    // The page is on screen: a background refresh that failed (offline, a server
+    // blip) leaves it as it was and refreshes again on reconnect or focus. Only a
+    // failure retrying cannot fix, such as lost access, is worth a line above it.
+    const refreshBlocked = !!error && !normalizeAsyncError(error).retryable;
+
     return (
       <>
         {unsavedGuardNode}
-        {error && (
+        {refreshBlocked && (
           <AsyncError
             error={error}
             variant={'inline'}
@@ -377,7 +384,7 @@ const DocumentIdMode = memo<DocumentIdModeProps>(
           />
         )}
         {pendingBody}
-        {isAwaitingBody && <EditorSkeleton />}
+        {isAwaitingBody && loading}
         {/* A room binds to the mounted editor, so it stays mounted behind the pending body;
             a long body loads into the hidden editor after the switch paints. */}
         <div style={{ display: pendingBody || isAwaitingBody ? 'none' : 'contents' }}>
