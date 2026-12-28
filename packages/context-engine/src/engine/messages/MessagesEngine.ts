@@ -88,6 +88,7 @@ import {
   UserMemoryInjector,
   WorkspaceContextInjector,
 } from '../../providers';
+import { currentUserMessageOf } from '../../providers/AgentDocumentInjector/shared';
 import { SelectedToolInjector } from '../../providers/SelectedToolInjector';
 import type { ContextProcessor } from '../../types';
 import { parseReferDocumentTags } from '../documentReference';
@@ -309,10 +310,7 @@ export class MessagesEngine {
     const isTodoEnabled = effectiveTodos !== undefined;
 
     const toolIds = toolsConfig?.tools || [];
-    const currentUserMessage = [...messages]
-      .reverse()
-      .find((m) => m.role === 'user' && typeof m.content === 'string')?.content as
-      string | undefined;
+    const currentUserMessage = currentUserMessageOf(messages);
 
     // Mirror the injection gates of SkillContextProvider / ToolSystemRoleProvider
     // (enable flags + FC support + the shared select predicates) so
@@ -359,6 +357,7 @@ export class MessagesEngine {
       currentUserMessage,
       documents: agentDocuments,
       enabled: hasAgentDocuments,
+      injectableRefs: this.params.contextReplay?.injectableDocumentRefs,
     };
 
     return [
