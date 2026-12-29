@@ -21,6 +21,7 @@ import {
 } from '@/libs/replica';
 import { subscribeCacheScope } from '@/libs/replica/cacheScopeEvents';
 import { mutate } from '@/libs/swr';
+import { SYNC_DEDUPE_MS } from '@/libs/swr/dedupe';
 import { cronKeys, topicKeys } from '@/libs/swr/keys';
 import { getCacheScope } from '@/libs/swr/useCacheScope';
 import type { TopicBatchDeleteScope } from '@/services/topic';
@@ -28,6 +29,7 @@ import { topicService } from '@/services/topic';
 import type { ChatStore } from '@/store/chat';
 import { topicMapKey, type TopicMapScope } from '@/store/chat/utils/topicMapKey';
 import { useGlobalStore } from '@/store/global';
+import { getHomeStoreState } from '@/store/home';
 import type { StoreSetter } from '@/store/types';
 import { type ChatTopic, type ChatTopicStatus, type CreateTopicParams } from '@/types/topic';
 import { setNamespace } from '@/utils/storeDebug';
@@ -404,11 +406,21 @@ export class ChatTopicActionImpl {
     const persisted = runOperationId
       ? topicService.updateTopic(topicId, patch, { runOperationId })
       : topicService.updateTopic(topicId, patch);
-    await persisted.catch((err) => {
-      console.error('[updateTopicStatus] persist failed:', err);
-      // The DB never got the write — stop pinning it over fetched rows.
-      this.#pendingTopicStatusWrites.drop(topicId);
-    });
+    await persisted
+      .then((updated) => {
+        // When the server drops a `runOperationId`-guarded write (returns `[]`),
+        // that run has already settled on the server: release our optimistic pin
+        // (only if it still holds `status`, never clobbering a newer local settle)
+        // so the next fetch restores the settled status instead of re-pinning.
+        if (runOperationId && Array.isArray(updated) && updated.length === 0) {
+          this.#pendingTopicStatusWrites.settle(topicId, status);
+        }
+      })
+      .catch((err) => {
+        console.error('[updateTopicStatus] persist failed:', err);
+        // The DB never got the write — stop pinning it over fetched rows.
+        this.#pendingTopicStatusWrites.drop(topicId);
+      });
   };
 
   /**
@@ -556,7 +568,10 @@ export class ChatTopicActionImpl {
    * through `topicSelectors`, never from this hook.
    */
   useFetchTopics = (enable: boolean, params: Partial<TopicListParams> = {}): ReplicaSyncResult =>
-    this.#topicList.useSync(normalizeTopicListParams(params), { enabled: enable });
+    this.#topicList.useSync(normalizeTopicListParams(params), {
+      dedupingInterval: SYNC_DEDUPE_MS.activeWorkflow,
+      enabled: enable,
+    });
 
   /**
    * Seed the sidebar's persisted page for a session before its first paint.
@@ -782,7 +797,17 @@ export class ChatTopicActionImpl {
     await this.#topicEntity.optimistic(id, patchTopic(data), () =>
       topicService.updateTopic(id, data),
     );
+    if (data.title)
+      void getHomeStoreState().syncRecentTopicTitle?.(id, data.title).catch(console.error);
     await this.#get().refreshTopic(containerKey);
+  };
+
+  /**
+   * A message was saved in this topic: let the sidebar's Recent follow. Run code
+   * calls it here because importing the home store from there closes an import cycle.
+   */
+  internal_touchRecentTopic = (topicId: string): void => {
+    void getHomeStoreState().touchRecentTopic?.(topicId).catch(console.error);
   };
 
   #removeTopicDetails = (predicate: (topic: ChatTopic) => boolean): void => {

@@ -1,10 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { isLoopOpenForNewTopics } from '@/business/server/agent-run/loopAccess';
-import { useGoDeployment } from '@/server/modules/AgentLoop/deployment.testHelper';
+import {
+  isAgentRuntimeOpenForNewTopics,
+  isAgentRuntimeSwitchUnreadable,
+} from '@/business/server/agent-run/agentRuntimeAccess';
 import { isGoLlmRelayReady } from '@/server/modules/AgentRuntime/llmRelay/deployment';
 import { resolveProviderRelay } from '@/server/modules/AgentRuntime/llmRelay/resolveLlmExecutionSite';
-import { wasAccepted } from '@/server/services/agentLoop/start/command';
+import { useGoDeployment } from '@/server/modules/GoAgentRuntime/deployment.testHelper';
+import { wasAccepted } from '@/server/services/goAgentRuntime/start/command';
 
 import type { RunFacts } from '../runFacts';
 import type { InternalExecAgentParams } from '../types';
@@ -13,22 +16,25 @@ import { resolveRunEngine } from './runEngine';
 import { resolveRunAgent } from './runInit';
 import { resolveRunStartingModel } from './topicModelPin';
 
-vi.mock('@/business/server/agent-run/loopAccess', () => ({ isLoopOpenForNewTopics: vi.fn() }));
+vi.mock('@/business/server/agent-run/agentRuntimeAccess', () => ({
+  isAgentRuntimeOpenForNewTopics: vi.fn(),
+  isAgentRuntimeSwitchUnreadable: vi.fn(),
+}));
 vi.mock('@/server/modules/AgentRuntime/llmRelay/deployment', () => ({
   isGoLlmRelayReady: vi.fn(),
 }));
 vi.mock('@/server/modules/AgentRuntime/llmRelay/resolveLlmExecutionSite', () => ({
   resolveProviderRelay: vi.fn(),
 }));
-vi.mock('@/server/services/agentLoop/start/command', () => ({ wasAccepted: vi.fn() }));
+vi.mock('@/server/services/goAgentRuntime/start/command', () => ({ wasAccepted: vi.fn() }));
 vi.mock('./runInit', () => ({ resolveRunAgent: vi.fn() }));
 vi.mock('./topicModelPin', () => ({ resolveRunStartingModel: vi.fn() }));
 
 const releaseUnusedHarness = vi.fn();
 const invalidateTopic = vi.fn();
 
-const engineOf = async (params: Partial<InternalExecAgentParams>) => {
-  const run = await resolveRunEngine(
+const runOf = (params: Partial<InternalExecAgentParams>) =>
+  resolveRunEngine(
     {
       db: {},
       topicModel: { releaseUnusedHarness },
@@ -40,15 +46,14 @@ const engineOf = async (params: Partial<InternalExecAgentParams>) => {
       throwIfExecutionAborted: async () => {},
     },
   );
-  return run.engine;
-};
+const engineOf = async (params: Partial<InternalExecAgentParams>) => (await runOf(params)).engine;
 
 describe('resolveRunEngine', () => {
   useGoDeployment();
   beforeEach(() => {
     vi.clearAllMocks();
     releaseUnusedHarness.mockResolvedValue([]);
-    vi.mocked(isLoopOpenForNewTopics).mockResolvedValue(true);
+    vi.mocked(isAgentRuntimeOpenForNewTopics).mockResolvedValue(true);
     vi.mocked(resolveProviderRelay).mockResolvedValue(undefined);
     vi.mocked(resolveRunAgent).mockResolvedValue({
       agentConfig: { chatConfig: { newTopicHarness: 'go-v1' } },
@@ -105,7 +110,7 @@ describe('resolveRunEngine', () => {
       { trigger: 'scm' },
       { trigger: 'notify' },
       { trigger: 'bot' },
-      { trigger: 'task', loopSource: { kind: 'task', sourceId: 'run' } },
+      { trigger: 'task', turnSource: { kind: 'task', sourceId: 'run' } },
       { functionTools: [] },
       { clientCapabilities: ['go-v1'], interactiveStart: true },
     ])('starts on Go when its agent is set to it: %j', async (params) => {
@@ -144,13 +149,93 @@ describe('resolveRunEngine', () => {
     });
 
     it('starts on the previous engine while Go takes no new topics', async () => {
-      vi.mocked(isLoopOpenForNewTopics).mockResolvedValue(false);
+      vi.mocked(isAgentRuntimeOpenForNewTopics).mockResolvedValue(false);
       expect(await engineOf(fresh)).toBe('legacy');
     });
 
     it('starts on the previous engine without a deployment', async () => {
       vi.unstubAllEnvs();
       expect(await engineOf(fresh)).toBe('legacy');
+    });
+
+    describe('says which engine it got, and why', () => {
+      const outcome = async (params: object = {}) =>
+        (await runOf({ ...fresh, ...params } as never)).newTopic;
+      const closed = (unreadable: boolean) => {
+        vi.mocked(isAgentRuntimeOpenForNewTopics).mockResolvedValue(false);
+        vi.mocked(isAgentRuntimeSwitchUnreadable).mockReturnValue(unreadable);
+      };
+
+      it.each([
+        ['chosen', {}],
+        ['group', { appContext: { groupId: 'group' } }],
+        ['no_auto_start', { autoStart: false }],
+        ['caller_tools', { functionTools: [{ name: 'look' }] }],
+        ['old_client', { interactiveStart: true }],
+        ['visitor', { isolatedVisitorUserId: 'visitor' }],
+      ])('%s, by the request', async (reason, params) => {
+        expect(await outcome(params)).toBe(reason);
+      });
+
+      it.each([
+        ['graph_agent', { agencyConfig: { enableGraphMode: true, graph: { nodes: [] } } }],
+        ['external_agent', { agencyConfig: { heterogeneousProvider: { type: 'codex' } } }],
+      ])('%s, by the agent', async (reason, config) => {
+        agent(config);
+        expect(await outcome()).toBe(reason);
+      });
+
+      it('no_model and client_relay, by the model', async () => {
+        // The device of the user runs it, unless nothing hands the calls over.
+        vi.mocked(resolveProviderRelay).mockResolvedValue({ runtimeProvider: 'ollama' });
+        vi.mocked(isGoLlmRelayReady).mockReturnValue(true);
+        expect(await outcome()).toBe('chosen');
+        vi.mocked(isGoLlmRelayReady).mockReturnValue(false);
+        expect(await outcome()).toBe('client_relay');
+        vi.mocked(resolveRunStartingModel).mockResolvedValue({ model: 'gpt-4o' } as never);
+        expect(await outcome()).toBe('no_model');
+      });
+
+      it('tells a closed switch from one that nobody can read', async () => {
+        closed(false);
+        expect(await outcome()).toBe('switch_off');
+        closed(true);
+        expect(await outcome()).toBe('switch_unreadable');
+      });
+
+      it('blames the switch only for topics that nothing else keeps off Go', async () => {
+        closed(false);
+        expect(await outcome({ interactiveStart: true })).toBe('old_client');
+      });
+
+      it('not_deployed, whatever else applies', async () => {
+        vi.unstubAllEnvs();
+        for (const params of [
+          {},
+          { isolatedVisitorUserId: 'visitor' },
+          { appContext: { groupId: 'group' } },
+        ])
+          expect(await outcome(params)).toBe('not_deployed');
+      });
+
+      it('leaves out other agents, the work of LobeHub itself and topics that exist', async () => {
+        const existing = { appContext: { topicId: 'tpc' } };
+        for (const params of [
+          { trigger: 'goal' },
+          { isolatedVisitorUserId: 'visitor', trigger: 'goal' },
+          { ...existing, isolatedVisitorUserId: 'visitor' },
+        ])
+          expect(await outcome(params)).toBeUndefined();
+        vi.mocked(resolveRunStartingModel).mockResolvedValueOnce({
+          model: 'gpt-4o',
+          provider: 'openai',
+          topic: { metadata: {} },
+        } as never);
+        expect(await outcome(existing)).toBeUndefined();
+        agent({ chatConfig: {} });
+        expect(await outcome({ isolatedVisitorUserId: 'visitor' })).toBeUndefined();
+        expect(await outcome()).toBeUndefined();
+      });
     });
 
     describe('with a model that only a device of the user reaches', () => {
@@ -185,13 +270,13 @@ describe('resolveRunEngine', () => {
     it('asks nothing about Go for an agent that is not set to it', async () => {
       agent({ chatConfig: {} });
       expect(await engineOf(fresh)).toBe('legacy');
-      expect(isLoopOpenForNewTopics).not.toHaveBeenCalled();
+      expect(isAgentRuntimeOpenForNewTopics).not.toHaveBeenCalled();
       expect(resolveProviderRelay).not.toHaveBeenCalled();
     });
   });
 
   it('keeps a bound topic on Go while no new topics start there', async () => {
-    vi.mocked(isLoopOpenForNewTopics).mockResolvedValue(false);
+    vi.mocked(isAgentRuntimeOpenForNewTopics).mockResolvedValue(false);
     expect(await engineOf({})).toBe('go-v1');
     expect(releaseUnusedHarness).not.toHaveBeenCalled();
   });
