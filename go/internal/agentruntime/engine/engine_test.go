@@ -428,6 +428,54 @@ func TestACommandThatEndsDuringItsCall(t *testing.T) {
 	w.is(`"written"`, `SELECT content FROM messages WHERE role = 'tool'`)
 }
 
+// LobeHub hands over the end of a command that its gateway reported. The turn
+// goes on at once, whichever worker finds it, and hears of it once.
+func TestTheEndOfACommandWakesTheTurn(t *testing.T) {
+	for _, replaced := range []bool{false, true} {
+		t.Run(fmt.Sprintf("replaced=%v", replaced), func(t *testing.T) {
+			w := newWorld(t)
+			r := w.request()
+			r.Toolset.Tools[0].Executor = "device"
+			w.replies = []reply{says("", `write {}`), says("done")}
+			var dispatch atomic.Value
+			var calls atomic.Int32
+			w.tools["write"] = func(_ context.Context, r *agentruntimev1.ExecuteToolRequest, receive func(*agentruntimev1.ExecuteToolEvent) error) error {
+				calls.Add(1)
+				dispatch.Store(r.GetDispatchId())
+				return receive(&agentruntimev1.ExecuteToolEvent{Kind: &agentruntimev1.ExecuteToolEvent_Deferred{Deferred: &agentruntimev1.Deferred{
+					Reason: "remote", Continuation: []byte("more"), NextCheckMs: time.Now().Add(time.Minute).UnixMilli(),
+				}}})
+			}
+			w.start(r)
+			_, kill := w.engine()
+			w.until("the turn waits", func() bool {
+				phase, err := w.ledger("").Phase(context.Background(), "op")
+				return err == nil && phase == state.Parked
+			})
+			if replaced {
+				kill()
+			}
+			result := func(content string) *agentruntimev1.SignalRequest {
+				return &agentruntimev1.SignalRequest{Kind: &agentruntimev1.SignalRequest_ToolResult{ToolResult: &agentruntimev1.ToolResult{
+					DispatchId: dispatch.Load().(string), Content: content, Success: true,
+				}}}
+			}
+			id := "device_result:" + dispatch.Load().(string)
+			w.signal(id, result("written"))
+			again := result("written again")
+			again.SignalId = id
+			w.equal(w.try(again), state.Conflict)
+			if replaced {
+				w.engine()
+			}
+			w.finished("done", "done")
+			w.equal(calls.Load(), int32(1))
+			w.equal(len(w.requests), 2)
+			w.is(`"written"`, `SELECT content FROM messages WHERE role = 'tool'`)
+		})
+	}
+}
+
 func TestModelErrorsAreRetriedAndThenShown(t *testing.T) {
 	w := newWorld(t)
 	fails := func(context.Context, *Request) (*modelruntime.Completion, error) {
@@ -729,9 +777,10 @@ func TestTheNextRequestHasTheOrderOfTheDatabase(t *testing.T) {
 // Whoever chooses another model does so for the next request. The answer that is
 // being written stays one of the model that writes it.
 func TestAnotherModelIsChosenDuringAnAnswer(t *testing.T) {
+	price := `{"units":[{"name":"textInput","rate":7,"strategy":"fixed","unit":"millionTokens"}]}`
 	choose := func(w *world) {
 		w.signal("switch", &agentruntimev1.SignalRequest{Kind: &agentruntimev1.SignalRequest_SwitchModel{SwitchModel: &agentruntimev1.SwitchModel{
-			Route:              &agentruntimev1.ModelRoute{Provider: "p2", Model: "m2", ApiType: "openai", CardJson: `{"pricing":{"units":[{"name":"textInput","rate":9,"strategy":"fixed","unit":"millionTokens"}]}}`},
+			Route:              &agentruntimev1.ModelRoute{Provider: "p2", Model: "m2", ApiType: "openai", PricingJson: &price, CardJson: `{"pricing":{"units":[{"name":"textInput","rate":9,"strategy":"fixed","unit":"millionTokens"}]}}`},
 			MaterialsPatchJson: `{"model":{"facts":{"cards":[{"id":"m2","providerId":"p2"}]}}}`,
 		}}})
 	}
@@ -756,6 +805,8 @@ func TestAnotherModelIsChosenDuringAnAnswer(t *testing.T) {
 		w.engine()
 		w.finished("done", "done")
 		w.equal(models(w), []string{"m", "m2"})
+		// Each request goes by the price of its own model.
+		w.equal([]string{w.requests[0].Route.GetPricingJson(), w.requests[1].Route.GetPricingJson()}, []string{"", price})
 		w.is(`["m","m2"]`, `SELECT jsonb_agg(model ORDER BY created_at, id) FROM messages WHERE role = 'assistant'`)
 		w.is(`["p/m","p2/m2"]`, `SELECT jsonb_agg(concat(m ->> 'provider', '/', m ->> 'model')) FROM agent_operations, jsonb_array_elements(cost -> 'llm' -> 'byModel') m WHERE id = 'op'`)
 	})
