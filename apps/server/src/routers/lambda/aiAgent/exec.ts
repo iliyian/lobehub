@@ -102,10 +102,9 @@ const SubmitWorktreeTurnSchema = z.object({
  * authoritative operation/batch from the tool rows and claim the same generic
  * intervention before the legacy message CAS can run.
  *
- * Shared by the owner `execAgent` and the share-visitor `shareChat.execAgent`
- * resume paths; `shareVisitor` scopes the claim to the visitor's own share run.
- * Resolves `undefined` when no durable generic row exists (OSS, or a pre-v2
- * row), so the caller continues with the legacy message-row resume.
+ * Shared by the owner and the share-visitor resume paths; `shareVisitor` scopes the claim to the
+ * visitor's own share run. Resolves `undefined` when no durable generic row exists (OSS, or a
+ * pre-v2 row), so the caller continues with the legacy message-row resume.
  */
 export const bridgeLegacyResumeToSourceIntervention = async (
   params: {
@@ -436,8 +435,6 @@ export const execRouter = router({
         });
         return await ctx.aiAgentService.scheduleAgentRun({
           ...input,
-          clientCapabilities: ctx.clientCapabilities,
-          interactiveStart: true,
         });
       } catch (error: any) {
         if (error instanceof TRPCError) throw error;
@@ -482,7 +479,7 @@ export const execRouter = router({
             userId: ctx.userId,
             workspaceId,
           },
-          { ...input, clientCapabilities: ctx.clientCapabilities },
+          input,
         );
       } catch (error) {
         // An agent → agent send past the relay bound; nothing was written.
@@ -630,7 +627,6 @@ export const execRouter = router({
           // Preserve the per-task identity. A batch may contain independent engines.
           batchStart: true,
           ...(task.commandId && { commandId: task.commandId }),
-          ...(task.clientCapabilities && { clientCapabilities: task.clientCapabilities }),
           ...(task.clientIds && !parentMessageId && { clientIds: task.clientIds }),
           clientProtocol: task.clientProtocol,
           includeFinalState: task.includeFinalState,
@@ -643,6 +639,7 @@ export const execRouter = router({
           // A task that opens a topic carries its deployment parameters too.
           extensions: task.extensions,
           historyRev: task.historyRev,
+          maxLlmCalls: task.maxLlmCalls,
           maxSteps: task.maxSteps,
           parentMessageId,
           prompt,

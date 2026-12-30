@@ -187,6 +187,7 @@ describe('enqueueRunForSlot', () => {
         deviceId: 'dev_1',
         interactiveStart: true,
         localDeviceId: 'dev_local_1',
+        maxLlmCalls: 30,
         maxSteps: 60,
         mentionedAgents: [{ id: 'agt_2', name: 'Fox' }],
         model: 'claude-sonnet-4',
@@ -225,6 +226,7 @@ describe('enqueueRunForSlot', () => {
         fileIds: ['file_1'],
         kind: 'waiting_run_slot',
         localDeviceId: 'dev_local_1',
+        maxLlmCalls: 30,
         maxSteps: 60,
         mentionedAgents: [{ id: 'agt_2', name: 'Fox' }],
         model: 'claude-sonnet-4',
@@ -320,6 +322,7 @@ describe('dispatchWaitingRunSlot', () => {
     createdAt: '2026-12-29T10:00:00.000Z',
     kind: 'waiting_run_slot',
     localDeviceId: 'dev_local_1',
+    maxLlmCalls: 30,
     maxSteps: 60,
     mentionedAgents: [{ id: 'agt_2', name: 'Fox' }],
     model: 'claude-sonnet-4',
@@ -395,6 +398,8 @@ describe('dispatchWaitingRunSlot', () => {
           topicId: 'tpc_1',
         },
         localDeviceId: 'dev_local_1',
+        markTopicRunning: false,
+        maxLlmCalls: 30,
         maxSteps: 60,
         mentionedAgents: [{ id: 'agt_2', name: 'Fox' }],
         model: 'claude-sonnet-4',
@@ -409,6 +414,26 @@ describe('dispatchWaitingRunSlot', () => {
       }),
     );
     expect(mocks.releaseAgentRunSlot).not.toHaveBeenCalled();
+  });
+
+  it('passes markTopicRunning: true for main-spine queued runs so topic flips off scheduled before gateway broadcast', async () => {
+    mocks.acquireAgentRunSlot.mockResolvedValue({ acquired: true });
+    mocks.execAgent.mockResolvedValue({ success: true });
+    const { threadId: _omitted, ...mainSpineRun } = baseRun;
+
+    const res = await dispatchWaitingRunSlot(mainSpineRun, {
+      db: {} as any,
+      topic,
+      workspaceId: 'ws_1',
+    });
+
+    expect(res).toEqual({ success: true });
+    expect(mocks.execAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentId: 'agt_1',
+        markTopicRunning: true,
+      }),
+    );
   });
 
   it('releases the acquired slot when execAgent throws so no slot leaks', async () => {

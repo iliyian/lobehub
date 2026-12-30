@@ -1,6 +1,5 @@
 import type { AgentRuntimeContext } from '@lobechat/agent-runtime';
 import { extractActivatedToolIdsFromMessages } from '@lobechat/agent-runtime';
-import { ArtboardIdentifier } from '@lobechat/builtin-tool-artboard';
 import { CloudSandboxIdentifier } from '@lobechat/builtin-tool-cloud-sandbox';
 import { isGoalPrompt } from '@lobechat/builtin-tool-goal';
 import { getShellSyntaxGuidance } from '@lobechat/builtin-tool-local-system';
@@ -60,7 +59,7 @@ import {
   isWorkspaceCacheFresh,
   upsertWorkspaceScan,
 } from '../workspaceInitCache';
-import { buildArtboardCommentsPrompt } from './artboardContext';
+import { buildArtboardContextPrompt, canReachArtboardTool } from './artboardContext';
 import { deferUnusedSkillsTool, type DeferUnusedSkillsToolParams } from './deferUnusedSkillsTool';
 import { buildOperationSkillSet, collectSelectedSkillIds } from './operationSkillSet';
 import { persistSelectedContext } from './persistSelectedContext';
@@ -113,15 +112,14 @@ export const createHistoryMessagesLoader = (
 
   let historyMessagesCache: any[] | undefined;
   // The run's own topic was resolved and authorized upstream (a share visitor
-  // run reaches here through `findVisitorTopicOrThrow`), and it executes under
-  // the CREATOR's identity — so an AUTHORIZED share run must opt out of
-  // `query()`'s creator-facing agent-share exclusion or the agent loses its
-  // history. A non-share run must NOT get this opt-out: `turnSetup`'s
-  // visitor-topic guard rejects a non-share run whose `appContext.topicId`
-  // resolves to a visitor topic, but this loader is cheap defense-in-depth in
-  // case that guard is ever bypassed or a future call site skips it — without
-  // it, a non-share run pointed at a leaked visitor topicId would still load
-  // the visitor's transcript into the owner's model context.
+  // run included), and it executes under the CREATOR's identity — so an
+  // AUTHORIZED share run must opt out of `query()`'s creator-facing agent-share
+  // exclusion or the agent loses its history. A non-share run must NOT get this
+  // opt-out: `turnSetup`'s visitor-topic guard rejects a non-share run whose
+  // `appContext.topicId` resolves to a visitor topic, but this loader is cheap
+  // defense-in-depth in case that guard is ever bypassed or a future call site
+  // skips it — without it, a non-share run pointed at a leaked visitor topicId
+  // would still load the visitor's transcript into the owner's model context.
   const allowShareVisitor = deps.isShareVisitorRun;
 
   return async () => {
@@ -698,8 +696,12 @@ export const prepareOperation = async (
           !isolatedVisitorUserId && toolsResult.enabledToolIds?.includes(ChannelIdentifier)
           ? buildCoordinatorHandoffContext(deps, resolvedAgentId, shareGate)
           : undefined,
-      toolsResult.enabledToolIds?.includes(ArtboardIdentifier)
-        ? buildArtboardCommentsPrompt(deps, topicId)
+      canReachArtboardTool({
+        enabledToolIds: toolsResult.enabledToolIds,
+        manifestMap: discovery.toolManifestMap,
+        visitor: !!isolatedVisitorUserId,
+      })
+        ? buildArtboardContextPrompt(deps, topicId)
         : undefined,
     ]),
   );
