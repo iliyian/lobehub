@@ -7,11 +7,13 @@ import type {
   InboundWebhookItem,
   InboundWebhookItemWithSecret,
   InboundWebhookKind,
+  InboundWebhookPlanLimit,
   InboundWebhookRouteItem,
 } from '@lobechat/types';
 
 import { assertChannelDelivery, ChannelDeliveryError } from '@/business/server/channel/runDelivery';
 import { listAgentDeliveryTargets } from '@/business/server/channel/webhookDeliveryTargets';
+import { getInboundWebhookLimits } from '@/business/server/inboundWebhookLimits';
 import type { InboundWebhookView } from '@/database/models/inboundWebhook';
 import {
   InboundWebhookConfigConflictError,
@@ -42,12 +44,20 @@ import {
 import { removeInboundWebhook } from './lifecycle';
 
 export type InboundWebhookManageErrorCode =
-  'bad_request' | 'conflict' | 'disabled' | 'forbidden' | 'not_found' | 'rate_limited';
+  | 'bad_request'
+  | 'conflict'
+  | 'disabled'
+  | 'forbidden'
+  | 'not_found'
+  | 'rate_limited'
+  | InboundWebhookPlanLimit['code'];
 
 export class InboundWebhookManageError extends Error {
   constructor(
     readonly code: InboundWebhookManageErrorCode,
     message: string,
+    /** Set when the plan refused the creation, so a client can offer an upgrade. */
+    readonly planLimit?: InboundWebhookPlanLimit,
   ) {
     super(message);
     this.name = 'InboundWebhookManageError';
@@ -66,10 +76,12 @@ export interface InboundWebhookManageScope {
 /** What a generic webhook runs; every field optional on update. */
 export interface GenericWebhookChanges {
   autoApprove?: boolean;
-  /** Post each run's answer to a Channel or Thread; null stops posting. */
+  /** Legacy single-target setter; null clears an unconditional single target. */
   delivery?: InboundWebhookDeliverySelection;
   instructions?: string | null;
   name?: string | null;
+  /** Initial Channel delivery targets when creating a webhook. */
+  routes?: InboundWebhookChannelRouteInput[];
   topicId?: string | null;
   topicMode?: GenericWebhookTopicMode;
 }
@@ -90,7 +102,11 @@ const toManageError = (error: unknown) => {
   if (error instanceof ChannelDeliveryError)
     return new InboundWebhookManageError('bad_request', error.message);
   if (error instanceof InboundWebhookLimitError)
-    return new InboundWebhookManageError('rate_limited', error.message);
+    return new InboundWebhookManageError(
+      error.planLimit?.code ?? 'rate_limited',
+      error.message,
+      error.planLimit,
+    );
   return error;
 };
 
@@ -214,6 +230,14 @@ export class InboundWebhookManager {
     });
   }
 
+  /** What keeps the caller from creating another webhook here; null when nothing does. */
+  planLimit(): Promise<InboundWebhookPlanLimit | null> {
+    return guard(async () => {
+      const limits = await getInboundWebhookLimits(this.ownScope);
+      return limits && this.model.findMetPlanLimit(limits);
+    });
+  }
+
   deliveryTargets(agentId: string): Promise<InboundWebhookDeliveryTargets> {
     return guard(async () => {
       await this.assertEnabled();
@@ -232,7 +256,8 @@ export class InboundWebhookManager {
       const { row, secret } = await createGenericWebhook(this.db, this.ownScope, input);
       await this.audit('webhook.created', row, {
         autoApprove: row.config.autoApprove,
-        ...(row.config.delivery && { channelId: row.config.delivery.channelId }),
+        ...(row.config.routes?.[0] && { channelId: row.config.routes[0].channelId }),
+        ...(row.config.routes?.length ? { routeCount: row.config.routes.length } : {}),
       });
       return { item: await this.item(row), secret };
     });
@@ -259,7 +284,15 @@ export class InboundWebhookManager {
       await this.audit('webhook.updated', updated, {
         ...(input.autoApprove !== undefined && { autoApprove: input.autoApprove }),
         ...(input.delivery !== undefined && {
-          channelId: updated.config.delivery?.channelId ?? null,
+          channelId:
+            input.delivery === null
+              ? null
+              : typeof input.delivery === 'object'
+                ? input.delivery.channelId
+                : (updated.config.routes?.at(-1)?.channelId ??
+                  updated.config.delivery?.channelId ??
+                  null),
+          routeCount: updated.config.routes?.length ?? 0,
         }),
         ...(paused !== undefined && { paused }),
       });
@@ -310,7 +343,7 @@ export class InboundWebhookManager {
         channelTitle: null,
         enabled: route.enabled !== false,
         id: route.id,
-        instructions: route.instructions,
+        instructions: route.instructions ?? '',
         projectId: null,
         threadId: route.threadId ?? null,
         threadTitle: null,
@@ -388,7 +421,7 @@ export class InboundWebhookManager {
       const row = await this.model.findById(id);
       if (!row || !canManageInboundWebhook(this.scope, row)) throw notFound();
       await this.assertAgentAccess(row.agentId, 'use');
-      return listInboundWebhookDeliveries(this.db, row, cursor);
+      return listInboundWebhookDeliveries(this.db, row, cursor, this.ownScope);
     });
   }
 

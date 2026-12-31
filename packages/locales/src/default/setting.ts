@@ -23,6 +23,9 @@ export default {
   'devices.managed.create.fundsExhausted':
     'No cloud machine runtime left. Check your balance and spending settings.',
   'systemAgent.channelRouting.title': 'Channel decision model',
+  'systemAgent.channelSummary.modelDesc':
+    'Sums up a channel or thread when you use /summary. Only you see the summary.',
+  'systemAgent.channelSummary.title': 'Channel summary',
   'systemAgent.contextCompression.modelDesc':
     'Model that summarizes long conversations when the prompt cache has expired',
   'systemAgent.contextCompression.title': 'Context compression',
@@ -1359,6 +1362,9 @@ export default {
   'devices.sections.cloud': 'Cloud machines',
   'devices.sections.cloudHint': 'Persistent files · sleeps when idle at no cost',
   'devices.sections.cloudQuotaFullHint': 'Cloud machine limit reached for your current plan',
+  'devices.sections.codingPlan': 'Coding Plan',
+  'devices.sections.codingPlanHint':
+    "Cloud machines included with your Coding Plan — not counted toward your plan's cloud machine limit",
   'devices.sections.own': 'Self-hosted servers',
   'devices.sections.usage': 'Usage',
   'devices.spec.cores': '{{count}} vCPU',

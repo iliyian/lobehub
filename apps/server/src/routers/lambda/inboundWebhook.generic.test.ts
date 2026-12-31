@@ -7,7 +7,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as channelLookup from '@/business/server/channel/deliveryChannels';
 import * as deliveryTargets from '@/business/server/channel/webhookDeliveryTargets';
 import { InboundWebhookModel } from '@/database/models/inboundWebhook';
-import { agents, signals, topics, users, workspaceAuditLogs, workspaces } from '@/database/schemas';
+import {
+  agents,
+  inboundWebhooks,
+  signals,
+  topics,
+  users,
+  workspaceAuditLogs,
+  workspaces,
+} from '@/database/schemas';
 import type { LobeChatDatabase } from '@/database/type';
 import type * as AppEnvModule from '@/envs/app';
 import { receiveInboundWebhook } from '@/server/services/inboundWebhook/receiver';
@@ -23,6 +31,7 @@ interface RouterTestContext {
 const boundary = vi.hoisted(() => ({
   canEdit: vi.fn(),
   enabled: vi.fn(),
+  limits: vi.fn(),
   gateKeeper: {
     encrypt: async (value: string) => `cipher:${value}`,
     decrypt: async (value: string) => ({ plaintext: value.slice(7) }),
@@ -32,6 +41,9 @@ vi.mock('@/envs/app', async (importOriginal) => {
   const actual = await importOriginal<typeof AppEnvModule>();
   return { appEnv: { ...actual.appEnv, APP_URL: 'https://app.test' } };
 });
+vi.mock('@/business/server/inboundWebhookLimits', () => ({
+  getInboundWebhookLimits: boundary.limits,
+}));
 vi.mock('@/server/services/inboundWebhook/featureGate', () => ({
   isWebhookEnabled: boundary.enabled,
 }));
@@ -107,6 +119,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   boundary.enabled.mockResolvedValue(true);
   boundary.canEdit.mockResolvedValue(undefined);
+  boundary.limits.mockResolvedValue(null);
   await db.delete(users);
   await db.insert(users).values([{ id: creator }, { id: colleague }]);
   await db
@@ -150,6 +163,29 @@ describe('generic webhook management', () => {
     expect(JSON.stringify(await caller().update({ id: item.id, name: 'CI 2' }))).not.toContain(
       secret,
     );
+  });
+
+  it('tells the client which plan limit refuses a webhook, before and after it tries', async () => {
+    expect(await caller().planLimit()).toBeNull();
+
+    boundary.limits.mockResolvedValue({ topic: 10, user: 1, workspace: 1 });
+    expect(await caller().planLimit()).toBeNull();
+    await caller().create({ agentId });
+    const full = { code: 'plan_limit_reached', limit: 1, scope: 'user' };
+    expect(await caller().planLimit()).toEqual(full);
+    await expect(caller().create({ agentId })).rejects.toMatchObject({
+      cause: { data: full },
+      code: 'FORBIDDEN',
+      message: expect.stringContaining('upgrade the plan'),
+    });
+
+    boundary.limits.mockResolvedValue({ topic: 10, user: 0, workspace: 0 });
+    const unavailable = { code: 'plan_unavailable', limit: 0, scope: 'workspace' };
+    expect(await inWorkspace(creator).planLimit()).toEqual(unavailable);
+    await expect(inWorkspace(creator).create({ agentId: `${agentId}-ws` })).rejects.toMatchObject({
+      cause: { data: unavailable },
+      code: 'FORBIDDEN',
+    });
   });
 
   it('keeps the identifier the Agent knows it by when people rename it', async () => {
@@ -295,6 +331,71 @@ describe('generic webhook management', () => {
     channelAccess.mockResolvedValueOnce(visible);
     const member = await inWorkspace(colleague).get({ id: created.item.id });
     expect(member.routes).toMatchObject([{ ...route, channelTitle: 'Payroll' }]);
+  });
+
+  describe('active routes in Channels the viewer is not in', () => {
+    const open = { channelId: 'chn_open', id: 'rt_open', instructions: 'Builds' };
+    const secret = {
+      channelId: 'chn_secret',
+      id: 'rt_secret',
+      instructions: 'Only flag raises',
+      threadId: 'cht_secret',
+    };
+    const pausedSecret = { channelId: 'chn_off', enabled: false, id: 'rt_off' };
+    const openChannel = [open.channelId, { projectId: null, title: 'Open' }] as const;
+
+    const withRoutes = async (routes: { channelId: string; enabled?: boolean; id: string }[]) => {
+      const { item } = await inWorkspace(creator).create({ agentId: `${agentId}-ws` });
+      await new InboundWebhookModel(db, creator, workspaceId).update(item.id, {
+        config: { autoApprove: false, routes, topicMode: 'new' },
+      });
+      return item.id;
+    };
+
+    it('counts them for another member, without saying which Channels they are', async () => {
+      const id = await withRoutes([secret, pausedSecret]);
+      for (const role of ['member', 'admin', 'owner']) {
+        const seen = await inWorkspace(colleague, role).get({ id });
+        expect(seen.routes).toBeUndefined();
+        expect(seen.hiddenRouteCount).toBe(1);
+        const text = JSON.stringify(seen);
+        for (const detail of [...Object.values(secret), ...Object.values(pausedSecret)])
+          if (typeof detail === 'string') expect(text).not.toContain(detail);
+      }
+    });
+
+    it('counts only the ones left out when the member sees some of the Channels', async () => {
+      const id = await withRoutes([open, secret, pausedSecret]);
+      vi.spyOn(channelLookup, 'visibleDeliveryChannels').mockResolvedValueOnce(
+        new Map([openChannel]),
+      );
+      const seen = await inWorkspace(colleague).get({ id });
+      expect(seen.routes?.map((route) => route.id)).toEqual([open.id]);
+      expect(seen.hiddenRouteCount).toBe(1);
+    });
+
+    it('leaves the count out for the creator, who gets every route', async () => {
+      const id = await withRoutes([secret, pausedSecret]);
+      const own = await inWorkspace(creator).get({ id });
+      expect(own.routes?.map((route) => route.id)).toEqual([secret.id, pausedSecret.id]);
+      expect(own).not.toHaveProperty('hiddenRouteCount');
+    });
+
+    it('leaves the count out when every route is paused', async () => {
+      const id = await withRoutes([{ ...secret, enabled: false }, pausedSecret]);
+      expect(await inWorkspace(colleague).get({ id })).not.toHaveProperty('hiddenRouteCount');
+    });
+
+    it('says nothing about the routes of an agent the member cannot see', async () => {
+      const id = await withRoutes([secret]);
+      await db
+        .update(agents)
+        .set({ visibility: 'private' })
+        .where(eq(agents.id, `${agentId}-ws`));
+      const seen = await inWorkspace(colleague, 'admin').list();
+      expect(seen).toMatchObject([{ agent: null, id }]);
+      expect(seen[0]).not.toHaveProperty('hiddenRouteCount');
+    });
   });
 
   it("lets an admin pause a private agent's webhook, but not change, test or read it", async () => {
@@ -540,28 +641,200 @@ describe('Channel delivery without channels', () => {
     });
   });
 
-  it('defaults new webhooks to the direct Channel and honors explicit opt-out', async () => {
+  it('defaults new webhooks to the direct Channel route and honors explicit opt-out', async () => {
     const resolver = vi
       .spyOn(deliveryTargets, 'resolveDefaultChannelDelivery')
       .mockResolvedValue({ channelId: 'chn_direct' });
     const { item } = await caller().create({ agentId });
-    expect(item.source).toMatchObject({
-      autoApprove: false,
-      delivery: { channelId: 'chn_direct' },
-    });
+    expect(item.source).toMatchObject({ autoApprove: false });
+    expect(item.routes).toMatchObject([
+      { channelId: 'chn_direct', enabled: true, instructions: '' },
+    ]);
     const optOut = await caller().create({ agentId, delivery: null });
-    expect(optOut.item.source).not.toHaveProperty('delivery');
+    expect(optOut.item.routes).toBeUndefined();
+    const emptyRoutes = await caller().create({ agentId, routes: [] });
+    expect(emptyRoutes.item.routes).toBeUndefined();
     expect(resolver).toHaveBeenCalledTimes(1);
 
     const edited = await caller().update({ id: optOut.item.id, autoApprove: false });
-    expect(edited.source).not.toHaveProperty('delivery');
+    expect(edited.routes).toBeUndefined();
     expect(resolver).toHaveBeenCalledTimes(1);
 
     const direct = await caller().update({ id: edited.id, delivery: 'direct' });
-    expect(direct.source).toMatchObject({
-      autoApprove: false,
-      delivery: { channelId: 'chn_direct' },
-    });
+    expect(direct.routes).toMatchObject([
+      { channelId: 'chn_direct', enabled: true, instructions: '' },
+    ]);
+  });
+
+  it('attaches delivery receipts and preserves historical deliveryOutcome across config edits', async () => {
+    const { item } = await caller().create({ agentId });
+    const [sigPosted, sigTopicOnly, sigSilent, sigLegacy, sigIdle, sigErrored] = await db
+      .insert(signals)
+      .values([
+        {
+          agentId,
+          createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, 6)),
+          externalId: `${item.id}:d1`,
+          payload: { body: { n: 1 } },
+          scopeKey: `inbound-webhook:${item.id}`,
+          source: 'webhook',
+          status: 'processed',
+          type: 'webhook',
+          userId: creator,
+        },
+        {
+          agentId,
+          createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, 5)),
+          externalId: `${item.id}:d2`,
+          payload: { body: { n: 2 } },
+          scopeKey: `inbound-webhook:${item.id}`,
+          source: 'webhook',
+          status: 'processed',
+          type: 'webhook',
+          userId: creator,
+        },
+        {
+          agentId,
+          createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, 4)),
+          externalId: `${item.id}:d3`,
+          payload: { body: { n: 3 } },
+          scopeKey: `inbound-webhook:${item.id}`,
+          source: 'webhook',
+          status: 'processed',
+          type: 'webhook',
+          userId: creator,
+        },
+        {
+          agentId,
+          createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, 3)),
+          externalId: `${item.id}:d4`,
+          payload: { body: { n: 4 } },
+          scopeKey: `inbound-webhook:${item.id}`,
+          source: 'webhook',
+          status: 'processed',
+          type: 'webhook',
+          userId: creator,
+        },
+        {
+          agentId,
+          createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, 2)),
+          externalId: `${item.id}:d5`,
+          payload: { body: { n: 5 } },
+          scopeKey: `inbound-webhook:${item.id}`,
+          source: 'webhook',
+          status: 'processed',
+          type: 'webhook',
+          userId: creator,
+        },
+        {
+          agentId,
+          createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, 1)),
+          externalId: `${item.id}:d6`,
+          payload: { body: { n: 6 } },
+          scopeKey: `inbound-webhook:${item.id}`,
+          source: 'webhook',
+          status: 'processed',
+          type: 'webhook',
+          userId: creator,
+        },
+      ])
+      .returning();
+    await db.execute(
+      sql`insert into agent_operations (id, agent_id, user_id, status)
+          values ('op_posted', ${agentId}, ${creator}, 'done'),
+                 ('op_topic', ${agentId}, ${creator}, 'done'),
+                 ('op_silent', ${agentId}, ${creator}, 'done'),
+                 ('op_legacy', ${agentId}, ${creator}, 'done'),
+                 ('op_idle', ${agentId}, ${creator}, 'idle'),
+                 ('op_err', ${agentId}, ${creator}, 'error')`,
+    );
+    await db.execute(
+      sql`insert into signal_decisions (signal_id, agent_id, user_id, scope_key, pipeline_version, outcome, operation_id, metadata)
+          values (${sigPosted.id}, ${agentId}, ${creator}, ${`inbound-webhook:${item.id}`}, 'webhook@1', 'wake', 'op_posted', '{"extra":{"deliveryPlan":"direct"}}'::jsonb),
+                 (${sigTopicOnly.id}, ${agentId}, ${creator}, ${`inbound-webhook:${item.id}`}, 'webhook@1', 'wake', 'op_topic', '{"extra":{"deliveryPlan":"topic"}}'::jsonb),
+                 (${sigSilent.id}, ${agentId}, ${creator}, ${`inbound-webhook:${item.id}`}, 'webhook@1', 'wake', 'op_silent', '{"extra":{"deliveryPlan":"routes_conditional"}}'::jsonb),
+                 (${sigLegacy.id}, ${agentId}, ${creator}, ${`inbound-webhook:${item.id}`}, 'webhook@1', 'wake', 'op_legacy', '{}'::jsonb),
+                 (${sigIdle.id}, ${agentId}, ${creator}, ${`inbound-webhook:${item.id}`}, 'webhook@1', 'wake', 'op_idle', '{"extra":{"deliveryPlan":"routes_conditional"}}'::jsonb),
+                 (${sigErrored.id}, ${agentId}, ${creator}, ${`inbound-webhook:${item.id}`}, 'webhook@1', 'wake', 'op_err', '{"extra":{"deliveryPlan":"routes_conditional"}}'::jsonb)`,
+    );
+    vi.spyOn(channelLookup, 'listWebhookDeliveryPosts').mockResolvedValue(
+      new Map([
+        [
+          'op_posted',
+          [
+            {
+              channelId: 'chn_direct',
+              channelTitle: 'Mail Bot',
+              isDirect: true,
+              messageId: 'msg_1',
+              projectId: null,
+              threadId: null,
+              threadTitle: null,
+            },
+          ],
+        ],
+      ]),
+    );
+
+    const expectedOutcomes = [
+      {
+        deliveredTo: [{ channelId: 'chn_direct', isDirect: true, messageId: 'msg_1' }],
+        deliveryOutcome: 'posted',
+        id: sigPosted.id,
+      },
+      {
+        deliveryOutcome: 'topic_only',
+        id: sigTopicOnly.id,
+      },
+      {
+        deliveryOutcome: 'silent',
+        id: sigSilent.id,
+      },
+      {
+        deliveryOutcome: null,
+        id: sigLegacy.id,
+      },
+      {
+        deliveryOutcome: null,
+        id: sigIdle.id,
+      },
+      {
+        deliveryOutcome: null,
+        id: sigErrored.id,
+      },
+    ];
+
+    const page = await caller().listDeliveries({ id: item.id });
+    expect(page.items).toMatchObject(expectedOutcomes);
+
+    // Adding conditional routes later must not retroactively turn earlier Topic-only or unknown runs into 'silent'
+    await db
+      .update(inboundWebhooks)
+      .set({
+        config: {
+          autoApprove: false,
+          identifier: item.identifier,
+          routes: [{ channelId: 'chn_group', id: 'rt_1', instructions: 'Only urgent alerts' }],
+          topicMode: 'new',
+        },
+      })
+      .where(eq(inboundWebhooks.id, item.id));
+    const afterAddingRoutes = await caller().listDeliveries({ id: item.id });
+    expect(afterAddingRoutes.items).toMatchObject(expectedOutcomes);
+
+    // Removing all routes later must not retroactively turn earlier silent runs into 'topic_only'
+    await db
+      .update(inboundWebhooks)
+      .set({
+        config: {
+          autoApprove: false,
+          identifier: item.identifier,
+          topicMode: 'new',
+        },
+      })
+      .where(eq(inboundWebhooks.id, item.id));
+    const afterClearingRoutes = await caller().listDeliveries({ id: item.id });
+    expect(afterClearingRoutes.items).toMatchObject(expectedOutcomes);
   });
 
   // The slot defaults have no channels, so no delivery target can be checked.

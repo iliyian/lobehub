@@ -14,8 +14,13 @@ public enum ViewerLinkFrame: Equatable, Sendable {
   case files(binary: Bool, data: Data)
   /// An access unit of one streamed window (protocol `window-stream`), by its window id.
   case windowVideo(windowId: UInt32, video: ViewerLinkVideo)
+  /// One RDP-UDP datagram (MS-RDPEUDP) of the main window's RDP connection, either way: the app
+  /// relays FreeRDP's, the helper carries them on the stream's rdp-udp track.
+  case rdpUdp(Data)
 
   public static let maxLength = 64 * 1024 * 1024
+  /// The largest RDP-UDP datagram carried: RDP-UDP's MTU is at most 1232 bytes; the track takes 1400.
+  public static let maxDatagram = 1400
 
   public func encoded() -> Data {
     var body = Data()
@@ -28,6 +33,7 @@ public enum ViewerLinkFrame: Equatable, Sendable {
     case let .rdp(data): kind = 7; body = data
     case let .files(binary, data): kind = 5; body.append(binary ? 1 : 0); body.append(data)
     case let .windowVideo(windowId, video): kind = 6; body.append(u32: windowId); body.append(video.encoded())
+    case let .rdpUdp(data): kind = 8; body = data
     }
     var out = Data(capacity: body.count + 5)
     out.append(u32: UInt32(body.count + 1))
@@ -63,6 +69,9 @@ public enum ViewerLinkFrame: Equatable, Sendable {
     case 6:
       guard body.count >= 4 else { throw ViewerLinkError.badFrame }
       return .windowVideo(windowId: body.u32(at: body.startIndex), video: try ViewerLinkVideo(Data(body.dropFirst(4))))
+    case 8:
+      guard (1...maxDatagram).contains(body.count) else { throw ViewerLinkError.badFrame }
+      return .rdpUdp(body)
     default: throw ViewerLinkError.badFrame
     }
   }
@@ -148,16 +157,24 @@ public struct ViewerLinkMessage: Codable, Equatable, Sendable {
   public var taken: Bool?
   public var pid: Int32?
   public var missing: String?
+  /// devices (helper → home page): the person's other computers; signedIn false when LobeHub is
+  /// signed out. reason "unavailable": the list could not be read and none was shown yet.
+  public var devices: [HomeDevice]?
+  public var signedIn: Bool?
+  /// open-viewer (home page → helper): open that computer's viewer straight into High Performance.
+  public var rdp: Bool?
 
   public init(type: String, deviceId: String? = nil, relayOnly: Bool? = nil, main: Bool? = nil, state: String? = nil,
               reason: String? = nil, link: String? = nil, message: JSONObject? = nil, windowId: Int? = nil,
               bundleId: String? = nil, appName: String? = nil, name: String? = nil, taken: Bool? = nil, pid: Int32? = nil,
-              missing: String? = nil, x: Double? = nil, y: Double? = nil, rttMs: Double? = nil, sessionId: String? = nil) {
+              missing: String? = nil, x: Double? = nil, y: Double? = nil, rttMs: Double? = nil, sessionId: String? = nil,
+              devices: [HomeDevice]? = nil, signedIn: Bool? = nil, rdp: Bool? = nil) {
     self.type = type; self.deviceId = deviceId; self.relayOnly = relayOnly; self.main = main; self.state = state
     self.reason = reason; self.link = link; self.message = message
     self.windowId = windowId; self.bundleId = bundleId; self.appName = appName; self.name = name
     self.taken = taken; self.pid = pid; self.missing = missing; self.x = x; self.y = y; self.rttMs = rttMs
     self.sessionId = sessionId
+    self.devices = devices; self.signedIn = signedIn; self.rdp = rdp
   }
 
   public func frame() -> ViewerLinkFrame { .message((try? JSONEncoder().encode(self)) ?? Data("{}".utf8)) }

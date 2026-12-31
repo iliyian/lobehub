@@ -40,12 +40,18 @@ public final class RemoteWindow: NSObject, NSWindowDelegate {
   private var lastCursor: ControlMessage.Cursor?
   var waitingForDesktop = false
   var rdp: RdpClient?
+  /// The PC opened the rdp-udp track for this session (asked for in the hello).
+  var rdpUdpOpen = false
+  /// When RDP came back by itself after Windows' display driver crashed (RdpRecovery).
+  var rdpResumes: [Date] = []
   var rdpClipboard: Timer?
   var rdpView = RdpViewState()
   var rdpDrops = RdpDrops()
   let dropTargets = DropTargetPresenter()
   /// The account the PC named for its Remote Desktop sign-in (sources.rdpAccount).
   var rdpAccount: String?
+  /// Asks the PC for the sign-in sheet's frame rate before Remote Desktop connects.
+  let rdpFrameRate = RdpFrameRateAsk()
   var rdpDragOut: RdpDragOutState?
   var rdpDragOutNext = 0
   var rdpDragOutsInFlight: [Int: RdpDragOutState] = [:]
@@ -56,6 +62,10 @@ public final class RemoteWindow: NSObject, NSWindowDelegate {
   let deviceId: String
   let relayOnly: Bool
   var framesShown = 0
+  /// High Performance asked for before the stream was up (the home page's button, --rdp).
+  var wantsRdp = false
+  /// How the stream reached the other computer: lan, direct or relay.
+  var route: String?
   /// The new source's size in pixels: its first picture of that size lifts the cover.
   var uncoverAt: CGSize?
   private var isClosed = false
@@ -143,8 +153,8 @@ public final class RemoteWindow: NSObject, NSWindowDelegate {
       self.link.popOut(windowId: entry.id, bundleId: bundleId, appName: entry.app, macName: self.window.title, at: self.screenTopLeft(of: entry))
     }
     view.onChord = { [weak self] in
-      // The outlines are of the whole screen's windows; every one of them is already up. A Windows
-      // PC has no single windows to pop out.
+      // The outlines are of the whole screen's windows; every one of them is already up. A PC that
+      // streams no single windows (before Windows 11 22H2) has none to pop out.
       guard let self, self.rdp == nil, case .display = self.showing, self.outline.isHidden, self.bar.windowPicker != .hidden else { return }
       self.outlineAsked = .pointer
       Self.log.info("outline: chord, asking for the windows")
@@ -208,6 +218,7 @@ public final class RemoteWindow: NSObject, NSWindowDelegate {
     link.onVideo = { unit in deliver { $0.showVideo(unit) } }
     link.onClose = { deliver { $0.stateChanged("ended", "helper_gone") } }
     link.onRtt = { rtt in deliver { $0.rttMs = rtt } }
+    link.onLink = { route in deliver { $0.route = route } }
     link.onSystemKeys = { taken, missing in deliver { $0.systemKeysAnswered(taken, missing) } }
     view.onPointerInside = { [weak self] _ in self?.updateSystemKeys() }
     wireToolbar()
@@ -241,11 +252,13 @@ public final class RemoteWindow: NSObject, NSWindowDelegate {
     if framesShown == 1 {
       setStatus(nil)
       reopen.connected()
+      recordVisit(highPerformance: false)
+      rdpIfWanted()
       // The first Mac this one ever shows: what is worth knowing, once. Most of it is about popping
-      // windows out, which a Windows PC has none of: the first PC gets a welcome of its own.
+      // windows out, which only a Windows 11 PC does too: the first PC gets a welcome of its own.
       if case .display = showing {
         if bar.windowsHost {
-          if WelcomeSheet.take(.pc) { WelcomeSheet.show(over: window, name: window.title, kind: .pc, rdp: bar.rdpAvailable) }
+          if WelcomeSheet.take(.pc) { WelcomeSheet.show(over: window, name: window.title, kind: .pc, rdp: bar.rdpAvailable, windows: bar.sources.windows == true) }
         } else if bar.windowPicker != .hidden, WelcomeSheet.take(.mac) {
           WelcomeSheet.show(over: window, name: window.title)
         }
@@ -262,11 +275,15 @@ public final class RemoteWindow: NSObject, NSWindowDelegate {
     // As the Electron viewer: the screen's size, what the picture may at most fill.
     let screen = (window.screen ?? NSScreen.main)?.frame.size ?? NSSize(width: 1440, height: 900)
     let scale = window.backingScaleFactor
-    send([
+    var hello: [String: Any] = [
       "type": "hello", "protocol": 1, "viewerName": Host.current().localizedName ?? "Mac",
       "decoders": ["h264": true, "hevc": true], "windows": true, "android": true,
       "viewport": ["width": Int(screen.width * scale), "height": Int(screen.height * scale)],
-    ])
+    ]
+    // Only a viewer that says so gets the rdp-udp track: the PC adds it by a new offer. Whether a
+    // connection uses it is the sign-in sheet's choice (RdpUdpPreference).
+    hello["rdpUdp"] = true
+    send(hello)
     let quality = qualityStore.read()
     bar.quality = quality
     if quality != StreamQuality() { send(["type": "quality"].merging(Self.json(quality)) { a, _ in a }) }
@@ -274,12 +291,13 @@ public final class RemoteWindow: NSObject, NSWindowDelegate {
 
   private func control(_ message: ControlMessage) {
     // About dropped files, the controls that come while RDP is up too (RemoteWindow+DropTarget).
-    if takeDropAnswer(message) || takeDragOutAnswer(message) { return }
+    if takeDropAnswer(message) || takeDragOutAnswer(message) || takeFrameRateAnswer(message) { return }
     guard rdp == nil else { return }
     switch message {
     case let .sources(sources):
       bar.windowsHost = sources.platform == "win32"
       if let account = sources.rdpAccount { rdpAccount = account }
+      rdpFrameRate.supported = sources.rdpFrameRate == true
       hostDragsOut = sources.dragOut == true
       updateHostDragOut()
       toolbar.show(sources: sources)
@@ -508,6 +526,7 @@ public final class RemoteWindow: NSObject, NSWindowDelegate {
     case "ended":
       endRdp()
       bar.rdpAvailable = false
+      rdpUdpOpen = false
       refreshToolbar()
       if reopen.shouldReopen(after: reason) {
         // The other Mac's helper made way for a new one, or a PC asks its user to turn remote control
@@ -619,6 +638,7 @@ public final class RemoteWindow: NSObject, NSWindowDelegate {
   public func windowWillClose(_ notification: Notification) {
     guard !isClosed else { return }
     isClosed = true
+    keepLastPicture()
     endRdp()
     updateSystemKeys()
     if let keyUpMonitor { NSEvent.removeMonitor(keyUpMonitor) }
