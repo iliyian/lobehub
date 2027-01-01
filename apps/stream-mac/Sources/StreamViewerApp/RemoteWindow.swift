@@ -27,12 +27,24 @@ public final class RemoteWindow: NSObject, NSWindowDelegate {
   var bytesThisSecond = 0
   var unitsReceived = 0
   var codecShown: String?
+  var network: ViewerLinkMessage.Network?
   var rttMs: Double?
   var statsTimer: Timer?
+  var lastStatsTime = ProcessInfo.processInfo.systemUptime
+  var statsGeneration = 0
+  var previousPlayback: StreamStats.Playback?
   var encoder: ControlMessage.EncoderReport?
+  /// Full screen: the push against the top edge that brings the toolbar, and its hiding again.
+  var topEdge = TopEdgePush()
+  var toolbarHide: Timer?
+  var topBandWatch: Timer?
+  /// The toolbar's slide under way: true down, false up.
+  var toolbarSlidingTo: Bool?
+  var toolbarRest: NSPoint?
   /// The system shortcuts: whether this window has asked the helper for them, what it still lacks,
   /// and whether the person dismissed the notice for this window.
   private var keysWanted = false
+  private var gesturesWanted = false
   private var keysMissing: String?
   private var keysNoticeDismissed = false
   private var keysNotice: SystemKeysNotice?
@@ -71,6 +83,8 @@ public final class RemoteWindow: NSObject, NSWindowDelegate {
   private var isClosed = false
   private var keyUpMonitor: Any?
   private var unlockShown = false
+  /// The password sheet, closed when the Mac is unlocked some other way.
+  private var unlockAlert: NSAlert?
   private var selectedOnce = false
   private var reopen = Reopen()
   private let outline = OutlineOverlay()
@@ -132,6 +146,8 @@ public final class RemoteWindow: NSObject, NSWindowDelegate {
       }
     }
     view.onNeedKeyframe = { [link] in link.requestKeyframe() }
+    view.onPointerMove = { [weak self] event in self?.fullScreenPointerMoved(event) ?? false }
+    view.keepsLocal = { [weak self] event in FullScreenKeys.staysLocal(event, fullScreen: self?.inFullScreen ?? false) }
     view.onDropFiles = { [weak self] urls, point in
       guard let self else { return }
       if self.rdp != nil { self.copyForRdp(urls, at: point) } else { self.session.drop(urls, x: point.x, y: point.y) }
@@ -217,9 +233,16 @@ public final class RemoteWindow: NSObject, NSWindowDelegate {
     link.onControl = { control in deliver { $0.control(control) } }
     link.onVideo = { unit in deliver { $0.showVideo(unit) } }
     link.onClose = { deliver { $0.stateChanged("ended", "helper_gone") } }
-    link.onRtt = { rtt in deliver { $0.rttMs = rtt } }
+    link.onStats = { message in
+      deliver {
+        $0.rttMs = message.rttMs
+        $0.network = message.network
+        if let route = message.link { $0.route = route }
+      }
+    }
     link.onLink = { route in deliver { $0.route = route } }
     link.onSystemKeys = { taken, missing in deliver { $0.systemKeysAnswered(taken, missing) } }
+    link.onDockGesture = { gesture in deliver { $0.remoteGesture(gesture) } }
     view.onPointerInside = { [weak self] _ in self?.updateSystemKeys() }
     wireToolbar()
     wireRdp()
@@ -310,6 +333,9 @@ public final class RemoteWindow: NSObject, NSWindowDelegate {
       selectedOnce = true
       send(["type": "select", "source": Self.json(first)])
     case let .selected(selected):
+      statsGeneration += 1
+      previousPlayback = nil
+      encoder = nil
       bar.source = selected.source
       if selected.width > 0, selected.height > 0 {
         window.contentAspectRatio = NSSize(width: selected.width, height: selected.height)
@@ -372,7 +398,7 @@ public final class RemoteWindow: NSObject, NSWindowDelegate {
                          steps: [], actions: [.init(title: T("streaming.access.denied.retry"), primary: true) { [weak self] in self?.openAgain() }]))
       }
       if consent.state == .granted, framesShown == 0 { setStatus(T("streaming.status.waitingPicture")) }
-    case let .screenLock(lock): if lock.locked { askToUnlock() }
+    case let .screenLock(lock): if lock.locked { askToUnlock() } else { closeUnlockSheet() }
     case let .unlockResult(result):
       switch result.outcome {
       case .unlocked: showToast(String(localized: "Unlocked."))
@@ -484,13 +510,21 @@ public final class RemoteWindow: NSObject, NSWindowDelegate {
     alert.addButton(withTitle: String(localized: "Unlock"))
     alert.addButton(withTitle: String(localized: "Cancel"))
     alert.window.initialFirstResponder = field
+    unlockAlert = alert
     alert.beginSheetModal(for: window) { [weak self] response in
       guard let self else { return }
       self.unlockShown = false
+      self.unlockAlert = nil
       if response == .alertFirstButtonReturn, !field.stringValue.isEmpty {
         self.send(["type": "unlock", "password": field.stringValue])
       }
     }
+  }
+
+  /// Unlocked at that Mac (or by the password sent from here): the question is answered.
+  private func closeUnlockSheet() {
+    guard let sheet = unlockAlert?.window, let parent = sheet.sheetParent else { return }
+    parent.endSheet(sheet, returnCode: .abort)
   }
 
   private func fileUpdated(_ update: FileTransferUpdate) {
@@ -524,6 +558,11 @@ public final class RemoteWindow: NSObject, NSWindowDelegate {
     switch next {
     case "connecting": if framesShown == 0 { setStatus(T("streaming.status.connecting", ["name": window.title])) }
     case "ended":
+      statsLabel.stringValue = ""
+      network = nil
+      encoder = nil
+      previousPlayback = nil
+      statsGeneration += 1
       endRdp()
       bar.rdpAvailable = false
       rdpUdpOpen = false
@@ -601,11 +640,14 @@ public final class RemoteWindow: NSObject, NSWindowDelegate {
   /// System shortcuts (⌘Tab, ⌘Space, screenshots) go to the other Mac while this window is in front,
   /// its stream is up and the pointer is over the picture; otherwise they stay with this Mac. The
   /// helper takes them from macOS.
-  private func updateSystemKeys() {
+  /// In full screen the Dock's swipes go there too: the other Mac's spaces, not this one's.
+  func updateSystemKeys() {
     let want = !isClosed && state == "connected" && window.isKeyWindow && view.pointerInside
-    guard want != keysWanted else { return }
+    let gestures = want && inFullScreen && !bar.windowsHost && rdp == nil
+    guard want != keysWanted || gestures != gesturesWanted else { return }
     keysWanted = want
-    link.wantSystemKeys(want)
+    gesturesWanted = gestures
+    link.wantSystemKeys(want, gestures: gestures)
     if !want { showKeysNotice(false) }
   }
 
@@ -638,6 +680,7 @@ public final class RemoteWindow: NSObject, NSWindowDelegate {
   public func windowWillClose(_ notification: Notification) {
     guard !isClosed else { return }
     isClosed = true
+    topBandWatch?.invalidate()
     keepLastPicture()
     endRdp()
     updateSystemKeys()

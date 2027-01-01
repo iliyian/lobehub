@@ -13713,6 +13713,8 @@ components:
           type: string
         message:
           type: string
+        liveSteer:
+          type: boolean
         messageId:
           type: string
         operationId:
@@ -15062,6 +15064,8 @@ components:
             enableDesktopSplitView:
               type: boolean
             enableHeteroSessionImport:
+              type: boolean
+            enableGoApi:
               type: boolean
             enableGroupChat:
               type: boolean
@@ -80775,6 +80779,8 @@ paths:
                         enableDesktopSplitView:
                           type: boolean
                         enableHeteroSessionImport:
+                          type: boolean
+                        enableGoApi:
                           type: boolean
                         enableGroupChat:
                           type: boolean
