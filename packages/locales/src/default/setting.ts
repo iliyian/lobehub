@@ -20,34 +20,86 @@ export default {
   'connectorMarket.section.showAll': 'Show all',
   'connectorMarket.section.showLess': 'Show less',
   'connectorMarket.source': 'Source',
-  'devices.addDevice.button': 'Add device',
-  'devices.addDevice.cli.desc': 'For servers and machines without a screen',
-  'devices.addDevice.cli.title': 'Command line',
-  'devices.addDevice.cloud.desc': 'Keeps working while your computers are off',
-  'devices.addDevice.cloud.title': 'Cloud machine',
-  'devices.addDevice.desktop.desc': 'Sign in to LobeHub on another computer',
-  'devices.addDevice.desktop.title': 'Desktop app',
-  'devices.addDevice.upgrade': 'Upgrade',
-  'devices.detail.agentsCard': 'Agents',
-  'devices.detail.apps': 'Apps on this device',
-  'devices.detail.copyId': 'Copy device ID',
-  'devices.detail.details': 'Connection details',
-  'devices.detail.deviceId': 'Device ID',
-  'devices.detail.facts': 'About this device',
-  'devices.detail.hardware': 'Hardware',
-  'devices.detail.hardwareDisk': '{{size}} disk',
-  'devices.detail.hardwareMemory': '{{size}} memory',
-  'devices.detail.system': 'System',
-  'devices.detail.tabs.monitoring': 'Monitoring',
-  'devices.groups.offline': 'Offline · {{count}}',
-  'devices.groups.online': 'Online · {{count}}',
-  'devices.healthSummary.busy': 'Busy right now',
-  'devices.healthSummary.busyPeriods_one':
-    'Busy once in the last {{hours}} hours, for about {{minutes}} minutes',
-  'devices.healthSummary.busyPeriods_other':
-    'Busy {{count}} times in the last {{hours}} hours, about {{minutes}} minutes in all',
-  'devices.healthSummary.calm': 'Running normally',
-  'devices.healthSummary.neverBusy': 'Not busy in the last {{hours}} hours',
+  'deviceSecurity.account.action': 'Register',
+  'deviceSecurity.account.desc':
+    "Your account has this computer's public key, name and security level.",
+  'deviceSecurity.account.failed':
+    "Couldn't check whether this computer is registered with your account.",
+  'deviceSecurity.account.missing':
+    "This account doesn't have this computer's public key yet. Register it to finish adding the computer.",
+  'deviceSecurity.account.registered': 'Registered',
+  'deviceSecurity.account.title': 'Registered with your account',
+  'deviceSecurity.code.desc':
+    "Made from this computer's key. Compare it with the code shown elsewhere to be sure it is this computer.",
+  'deviceSecurity.code.title': "This computer's security code",
+  'deviceSecurity.degraded.appNotSigned':
+    "This build isn't signed for the system keychain, so the key is in a file as plain text, where any program running under your account can read it.",
+  'deviceSecurity.degraded.hardwareUnavailable':
+    "This computer's security chip couldn't be used, so the system keeps the key instead.",
+  'deviceSecurity.degraded.linux':
+    "Hardware keys aren't supported on Linux yet, so the system keyring keeps the key.",
+  'deviceSecurity.degraded.noKeyring':
+    'No system keyring is available, so the key is in a file as plain text, where any program running under your account can read it.',
+  'deviceSecurity.desktopOnly.desc':
+    'The key is kept by the computer itself. Open this page in LobeHub Desktop on the computer you want to add.',
+  'deviceSecurity.desktopOnly.title': 'Add a computer from the desktop app',
+  'deviceSecurity.devices.addedAt': 'Added {{date}}',
+  'deviceSecurity.devices.desc':
+    'A device is the one you think it is only if it shows the same code itself. Names and security levels are what each device says.',
+  'deviceSecurity.devices.empty': 'No devices added yet',
+  'deviceSecurity.devices.emptyDesc':
+    'Devices appear here after you add them on this page in the desktop app.',
+  'deviceSecurity.devices.emptyOthers': 'No other devices yet',
+  'deviceSecurity.devices.emptyOthersDesc':
+    'Open this page in the desktop app on another computer and add it there.',
+  'deviceSecurity.devices.loadFailed': "Couldn't load the devices",
+  'deviceSecurity.devices.othersTitle': 'Other devices',
+  'deviceSecurity.devices.title': 'Added devices',
+  'deviceSecurity.devices.unnamed': 'Unnamed device',
+  'deviceSecurity.failure.appUnsupported':
+    "This version of the app can't use the system's key storage. Update the app and try again.",
+  'deviceSecurity.failure.failed':
+    "The system couldn't complete this. Nothing was changed; try again.",
+  'deviceSecurity.failure.locked': "The system's key storage is locked. Unlock it and try again.",
+  'deviceSecurity.failure.register':
+    "This computer has its key, but it couldn't be registered with your account. Try again below.",
+  'deviceSecurity.failure.unregister':
+    "The registration couldn't be deleted from your account, so the key is still on this computer. Try again.",
+  'deviceSecurity.join.action': 'Add this computer',
+  'deviceSecurity.join.desc':
+    'Creates a key that stays on this computer and a security code to recognize it by, and registers the public key with your account. LobeHub and Lobot share both.',
+  'deviceSecurity.join.title': "This computer isn't added yet",
+  'deviceSecurity.level.file': 'Not secure',
+  'deviceSecurity.level.hardware': 'High',
+  'deviceSecurity.level.hardwareDesc':
+    "The key was made in this computer's security chip and can't be exported.",
+  'deviceSecurity.level.system': 'Standard',
+  'deviceSecurity.level.title': 'Security level',
+  'advancedSecurity.notice.desc':
+    'Each key is kept only on its own device, so there is little our servers can do when something goes wrong. For now this feature is for testing only. Records added here may be deleted several times during the test, and all of them will be deleted when the feature officially launches. You will then need to add your devices again.',
+  'advancedSecurity.notice.title': 'This is a test, and records here will be deleted',
+  'deviceSecurity.problem.appUnsupported':
+    "This version of the app can't use this computer's key. Update the app, or open the app that added this computer.",
+  'deviceSecurity.problem.keyError':
+    "The system can't use this computer's key right now. Check again first. If it keeps failing, remove this computer and add it again; its security code will change.",
+  'deviceSecurity.problem.keyMissing':
+    "This computer's key is gone, for example because the security chip was cleared or the system was reinstalled. Remove this computer and add it again; its security code will change.",
+  'deviceSecurity.problem.recordInvalid':
+    'The record of this computer is damaged. Remove this computer and add it again; its security code will change.',
+  'deviceSecurity.problem.retry': 'Check again',
+  'deviceSecurity.problem.title': "This computer's key can't be used",
+  'deviceSecurity.remove.action': 'Remove',
+  'deviceSecurity.remove.confirm':
+    'This deletes the registration from your account, and the key for both LobeHub and Lobot on this computer. If you add it again, it gets a new security code.',
+  'deviceSecurity.remove.confirmTitle': 'Remove this computer?',
+  'deviceSecurity.remove.desc':
+    'Deletes the key from this computer and its registration from your account.',
+  'deviceSecurity.remove.title': 'Remove this computer',
+  'deviceSecurity.title': 'Device security',
+  'advancedSecurity.title': 'Trusted devices',
+  'advancedSecurity.unsupported.desc':
+    "The server you are connected to doesn't have the service that registers device keys.",
+  'advancedSecurity.unsupported.title': "Advanced security isn't available right now",
   'devices.managed.create.fundsExhausted':
     'No cloud machine runtime left. Check your balance and spending settings.',
   'systemAgent.channelRouting.title': 'Channel decision model',
@@ -88,7 +140,6 @@ export default {
   'devices.keepAwake.desc':
     'Prevent automatic sleep while this computer is connected as a device, so it stays reachable. The display can still turn off; closing a laptop lid without an external display still puts it to sleep.',
   'devices.keepAwake.title': 'Keep awake while connected',
-  'devices.share.badge_one': 'Shared to {{count}} workspace',
   'devices.thisComputer': 'This computer',
   'devices.titleBarIndicator.desc':
     "Show this computer's connection status and on/off switch in the top-right corner. It always appears while the connection is failing.",
@@ -1144,6 +1195,7 @@ export default {
     'Wakes automatically when a new task starts without consuming runtime while asleep.',
   'devices.card.sleepingTitle': 'Sleeping while idle',
   'devices.card.workingDir': 'Working directory',
+  'devices.connectWizard.button': 'Connect device',
   'devices.connectWizard.cli.connectDesc':
     'Start the background daemon to keep the device online and listening for remote operations.',
   'devices.connectWizard.cli.connectTitle': 'Start the daemon',
@@ -1378,10 +1430,6 @@ export default {
   'devices.privateBlock.publicAgentDesc':
     'Other members use {{agent}} too. “{{device}}” is private, so their runs would fail on it.',
   'devices.privateBlock.title': "{{agent}} can't use this private device",
-  'devices.remoteApp.desc':
-    'Open the desktop or a single app of your other computers, each in its own Mac window.',
-  'devices.remoteApp.openFailed': "LobeHub Remote couldn't open. Restart LobeHub and try again.",
-  'devices.remoteApp.title': 'LobeHub Remote',
   'devices.remove.blockedTitle': 'This device can’t be removed yet',
   'devices.remove.confirm': 'Remove this device?',
   'devices.remove.confirmDesc':
@@ -2305,6 +2353,11 @@ export default {
   'settingChatAppearance.fontSize.desc': 'Font size of messages',
   'settingChatAppearance.fontSize.marks.normal': 'Standard',
   'settingChatAppearance.fontSize.title': 'Font size',
+  'settingChatAppearance.heteroModelSelector.desc':
+    'How Claude Code, Codex and other CLI agents pick a model, reasoning effort and speed.',
+  'settingChatAppearance.heteroModelSelector.options.advanced': 'Creative',
+  'settingChatAppearance.heteroModelSelector.options.simple': 'Simple',
+  'settingChatAppearance.heteroModelSelector.title': 'Model picker',
   'settingChatAppearance.highlighterTheme.title': 'Code highlight theme',
   'settingChatAppearance.linkIcon.desc': "Turn this off if you don't need it.",
   'settingChatAppearance.linkIcon.previewMessage':
@@ -2521,6 +2574,8 @@ export default {
     'conversation, chat, reply language, send key, enter to send, voice message, follow-up suggestions, input suggestions, autocomplete, font size, code highlight, mermaid',
   'settingsSearch.tabKeywords.credits': 'usage, balance, top up, recharge, buy top-up pack',
   'settingsSearch.tabKeywords.creds': 'credentials, secrets, oauth',
+  'settingsSearch.tabKeywords.advancedSecurity':
+    'advanced security, trusted devices, device security, device protection, security code, secure enclave, tpm, fingerprint',
   'settingsSearch.tabKeywords.devices': 'devices, sessions, logged in devices',
   'settingsSearch.tabKeywords.hotkey': 'hotkey, shortcut, keyboard',
   'settingsSearch.tabKeywords.invoices': 'invoices, billing, receipt, payment history, transaction',
